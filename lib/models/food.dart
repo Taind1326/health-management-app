@@ -19,7 +19,7 @@ class Food {
     this.portionGrams,
   });
 
-  factory Food.fromMap(Map<String, dynamic> map) {
+  factory Food.fromMap(Map<String, Object?> map) {
     return Food(
       id: (map['id'] as num).toInt(),
       userId: (map['user_id'] as num).toInt(),
@@ -28,15 +28,15 @@ class Food {
       protein: (map['protein'] as num).toDouble(),
       carb: (map['carb'] as num).toDouble(),
       fat: (map['fat'] as num).toDouble(),
-      portionGrams:
-          (map['portion_grams'] as num?)?.toDouble(),
+      portionGrams: (map['portion_grams'] as num?)?.toDouble(),
     );
   }
 
-  Map<String, Object?> toMap() {
+  Map<String, Object?> toMap({bool includeId = false}) {
     return {
+      if (includeId) 'id': id,
       'user_id': userId,
-      'name': name,
+      'name': name.trim(),
       'calories': calories,
       'protein': protein,
       'carb': carb,

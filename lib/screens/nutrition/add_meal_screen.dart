@@ -2,6 +2,10 @@ import 'package:flutter/material.dart';
 
 import '../../controllers/nutrition_controller.dart';
 import '../../models/food.dart';
+import '../../services/auth_service.dart';
+import '../../utils/nutrition_format.dart';
+import '../../widgets/aurora_page.dart';
+import '../../widgets/tv1_glass_widgets.dart';
 import 'add_food_screen.dart';
 
 class AddMealScreen extends StatefulWidget {
@@ -12,13 +16,15 @@ class AddMealScreen extends StatefulWidget {
 }
 
 class _AddMealScreenState extends State<AddMealScreen> {
-  final NutritionController controller = NutritionController.instance;
+  static const double _maxQuantity =
+      NutritionController.maxMealQuantity;
+
+  final NutritionController controller = NutritionController();
 
   final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
 
-  final TextEditingController _quantityController = TextEditingController(
-    text: '1',
-  );
+  final TextEditingController _quantityController =
+      TextEditingController(text: '1');
 
   final List<String> _mealTypes = [
     'Bữa sáng',
@@ -30,25 +36,32 @@ class _AddMealScreenState extends State<AddMealScreen> {
   String _selectedMealType = 'Bữa sáng';
   int? _selectedFoodId;
 
+  bool _loading = true;
   bool _saving = false;
+
   String? _error;
 
   List<Food> get _foods => controller.foods;
 
   Food? get _selectedFood {
-    final id = _selectedFoodId;
+    return _selectedFoodId == null
+        ? null
+        : controller.foodById(_selectedFoodId!);
+  }
 
-    if (id == null) return null;
-
-    return controller.foodById(id);
+  double? get _parsedQuantity {
+    return double.tryParse(
+      _quantityController.text.trim().replaceAll(',', '.'),
+    );
   }
 
   double get _quantity {
-    final value = double.tryParse(
-      _quantityController.text.trim().replaceAll(',', '.'),
-    );
+    final value = _parsedQuantity;
 
-    if (value == null || !value.isFinite || value <= 0) {
+    if (value == null ||
+        !value.isFinite ||
+        value <= 0 ||
+        value > _maxQuantity) {
       return 0;
     }
 
@@ -59,40 +72,72 @@ class _AddMealScreenState extends State<AddMealScreen> {
   void initState() {
     super.initState();
 
-    if (_foods.isNotEmpty) {
-      _selectedFoodId = _foods.first.id;
-    }
+    controller.addListener(_onChanged);
+    _initialize();
   }
 
   @override
   void dispose() {
+    controller.removeListener(_onChanged);
     _quantityController.dispose();
+
     super.dispose();
   }
 
-  // Mở màn hình thêm món thủ công.
+  void _onChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _initialize() async {
+    try {
+      final userId = AuthService().currentUser?.id;
+
+      if (userId == null) {
+        throw StateError(
+          'Không tìm thấy tài khoản đăng nhập.',
+        );
+      }
+
+      await controller.ensureLoaded(userId: userId);
+
+      if (!mounted) return;
+
+      setState(() {
+        _selectedFoodId ??= _foods.isEmpty ? null : _foods.first.id;
+        _loading = false;
+        _error = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        _loading = false;
+        _error = errorText(e);
+      });
+    }
+  }
+
   Future<void> _addFoodManually() async {
-    final food = await Navigator.push<Food>(
+    final result = await Navigator.push<Food>(
       context,
-      MaterialPageRoute<Food>(builder: (context) => const AddFoodScreen()),
+      MaterialPageRoute<Food>(
+        builder: (_) => const AddFoodScreen(),
+      ),
     );
 
-    if (!mounted || food == null) return;
+    if (!mounted || result == null) return;
 
     setState(() {
-      _selectedFoodId = food.id;
-      _error = null;
+      _selectedFoodId = result.id;
     });
   }
 
   Future<void> _saveMeal() async {
-    if (_saving) return;
+    if (_saving || !_formKey.currentState!.validate()) return;
 
-    if (!_formKey.currentState!.validate()) {
-      return;
-    }
+    final selectedFood = _selectedFood;
 
-    if (_selectedFoodId == null) {
+    if (selectedFood == null) {
       setState(() {
         _error = 'Vui lòng chọn món ăn.';
       });
@@ -107,14 +152,22 @@ class _AddMealScreenState extends State<AddMealScreen> {
     try {
       await controller.addMeal(
         mealType: _selectedMealType,
-        foodId: _selectedFoodId!,
+        foodId: selectedFood.id,
         quantity: _quantity,
       );
 
       if (!mounted) return;
 
+      final warning = controller.refreshWarning;
+
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Đã lưu bữa ăn thành công!')),
+        SnackBar(
+          content: Text(
+            warning == null
+                ? 'Đã lưu bữa ăn vào SQLite.'
+                : 'Đã lưu bữa ăn. $warning',
+          ),
+        ),
       );
 
       Navigator.pop(context);
@@ -123,209 +176,213 @@ class _AddMealScreenState extends State<AddMealScreen> {
 
       setState(() {
         _saving = false;
-        _error = e.toString().replaceFirst('Exception: ', '');
+        _error = errorText(e);
       });
     }
   }
 
   Widget _buildFoodSelector() {
     if (_foods.isEmpty) {
-      return Container(
-        width: double.infinity,
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surfaceContainerLowest,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: Theme.of(context).colorScheme.outlineVariant,
-          ),
-        ),
-        child: const Text(
-          'Danh sách món ăn chưa có dữ liệu. '
-          'Bạn có thể thêm món thủ công hoặc dùng chức năng '
-          'nhận diện món ăn bằng ảnh.',
+      return Tv1GlassCard(
+        child: Column(
+          children: [
+            const Text('Danh sách món ăn đang trống.'),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: _saving ? null : _addFoodManually,
+              icon: const Icon(Icons.add),
+              label: const Text('Thêm món ăn'),
+            ),
+          ],
         ),
       );
     }
 
     return DropdownButtonFormField<int>(
-      initialValue: _selectedFoodId,
+      value: _selectedFoodId,
       isExpanded: true,
-      decoration: const InputDecoration(border: OutlineInputBorder()),
-      items: _foods.map((item) {
-        return DropdownMenuItem<int>(value: item.id, child: Text(item.name));
+      decoration: Tv1GlassTheme.inputDecoration(
+        labelText: 'Món ăn',
+      ),
+      dropdownColor: const Color(0xFF312E81),
+      items: _foods.map((food) {
+        return DropdownMenuItem<int>(
+          value: food.id,
+          child: Text(food.name),
+        );
       }).toList(),
       onChanged: _saving
           ? null
           : (value) {
-              if (value != null) {
-                setState(() {
-                  _selectedFoodId = value;
-                });
-              }
+              setState(() {
+                _selectedFoodId = value;
+              });
             },
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    if (_loading) {
+      return const AuroraPage(
+        title: 'Thêm bữa ăn',
+        body: Center(
+          child: CircularProgressIndicator(color: Colors.white),
+        ),
+      );
+    }
+
     final food = _selectedFood;
     final quantity = _quantity;
 
-    return Scaffold(
-      appBar: AppBar(title: const Text('Thêm bữa ăn')),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-        child: Form(
-          key: _formKey,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Loại bữa ăn',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-              ),
+    final previewIsValid = food != null &&
+        quantity > 0 &&
+        (food.calories * quantity).isFinite &&
+        (food.protein * quantity).isFinite &&
+        (food.carb * quantity).isFinite &&
+        (food.fat * quantity).isFinite;
 
-              const SizedBox(height: 8),
-
-              DropdownButtonFormField<String>(
-                initialValue: _selectedMealType,
-                decoration: const InputDecoration(border: OutlineInputBorder()),
-                items: _mealTypes.map((type) {
-                  return DropdownMenuItem<String>(
-                    value: type,
-                    child: Text(type),
-                  );
-                }).toList(),
-                onChanged: _saving
-                    ? null
-                    : (value) {
-                        if (value != null) {
-                          setState(() {
-                            _selectedMealType = value;
-                          });
-                        }
-                      },
-              ),
-
-              const SizedBox(height: 20),
-
-              const Text(
-                'Món ăn',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-              ),
-
-              const SizedBox(height: 8),
-
-              _buildFoodSelector(),
-
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton.icon(
-                  onPressed: _saving ? null : _addFoodManually,
-                  icon: const Icon(Icons.add),
-                  label: const Text('Thêm món mới'),
-                ),
-              ),
-
-              const SizedBox(height: 8),
-
-              const Text(
-                'Số khẩu phần',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-              ),
-
-              const SizedBox(height: 8),
-
-              TextFormField(
-                controller: _quantityController,
-                enabled: !_saving,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                ),
-                decoration: const InputDecoration(
-                  border: OutlineInputBorder(),
-                  hintText: 'Ví dụ: 1 hoặc 1.5',
-                ),
-                onChanged: (value) {
-                  setState(() {});
-                },
-                validator: (value) {
-                  final quantity = double.tryParse(
-                    (value ?? '').trim().replaceAll(',', '.'),
-                  );
-
-                  if (quantity == null || !quantity.isFinite || quantity <= 0) {
-                    return 'Nhập số khẩu phần lớn hơn 0.';
-                  }
-
-                  return null;
-                },
-              ),
-
-              const SizedBox(height: 24),
-
-              if (food != null)
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.primaryContainer,
-                    borderRadius: BorderRadius.circular(12),
+    return AuroraPage(
+      title: 'Thêm bữa ăn',
+      body: Form(
+        key: _formKey,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            Tv1GlassCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  DropdownButtonFormField<String>(
+                    value: _selectedMealType,
+                    decoration: Tv1GlassTheme.inputDecoration(
+                      labelText: 'Loại bữa ăn',
+                    ),
+                    dropdownColor: const Color(0xFF312E81),
+                    items: _mealTypes.map((type) {
+                      return DropdownMenuItem(
+                        value: type,
+                        child: Text(type),
+                      );
+                    }).toList(),
+                    onChanged: _saving
+                        ? null
+                        : (value) {
+                            if (value != null) {
+                              setState(() {
+                                _selectedMealType = value;
+                              });
+                            }
+                          },
                   ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Dinh dưỡng của ${food.name}',
-                        style: const TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 17,
-                        ),
+                  const SizedBox(height: 16),
+                  _buildFoodSelector(),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton.icon(
+                      onPressed: _saving ? null : _addFoodManually,
+                      icon: const Icon(Icons.add),
+                      label: const Text('Thêm món mới'),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextFormField(
+                    controller: _quantityController,
+                    enabled: !_saving,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    decoration: Tv1GlassTheme.inputDecoration(
+                      labelText: 'Số khẩu phần',
+                      hintText: 'Ví dụ: 1 hoặc 1.5 (tối đa 100)',
+                    ),
+                    onChanged: (_) => setState(() {}),
+                    validator: (value) {
+                      final number = double.tryParse(
+                        (value ?? '').trim().replaceAll(',', '.'),
+                      );
+
+                      if (number == null ||
+                          !number.isFinite ||
+                          number <= 0) {
+                        return 'Nhập số khẩu phần hữu hạn lớn hơn 0.';
+                      }
+
+                      if (number > _maxQuantity) {
+                        return 'Số khẩu phần không được vượt quá 100.';
+                      }
+
+                      return null;
+                    },
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            if (food != null)
+              Tv1GlassCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Dinh dưỡng của ${food.name}',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 17,
                       ),
-
-                      const SizedBox(height: 10),
-
+                    ),
+                    const SizedBox(height: 10),
+                    if (!previewIsValid)
+                      const Text(
+                        'Không thể tính xem trước với khẩu phần hiện tại.',
+                        style: TextStyle(
+                          color: Color(0xFFFFB4B4),
+                        ),
+                      )
+                    else ...[
                       Text(
                         'Calo: ${formatNutritionValue(food.calories * quantity)} kcal',
                       ),
-
                       Text(
                         'Protein: ${formatNutritionValue(food.protein * quantity)} g',
                       ),
-
                       Text(
                         'Carb: ${formatNutritionValue(food.carb * quantity)} g',
                       ),
-
                       Text(
                         'Fat: ${formatNutritionValue(food.fat * quantity)} g',
                       ),
                     ],
-                  ),
-                ),
-
-              if (_error != null) ...[
-                const SizedBox(height: 16),
-                Text(_error!, style: const TextStyle(color: Colors.red)),
-              ],
-
-              const SizedBox(height: 28),
-
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  onPressed: _saving || food == null ? null : _saveMeal,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    child: _saving
-                        ? const CircularProgressIndicator()
-                        : const Text('Lưu bữa ăn'),
-                  ),
+                  ],
                 ),
               ),
+            if (_error != null) ...[
+              const SizedBox(height: 12),
+              Tv1GlassCard(
+                surfaceColor: const Color(0x55B91C1C),
+                child: Text(_error!),
+              ),
             ],
-          ),
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              onPressed: _saving || food == null || !previewIsValid
+                  ? null
+                  : _saveMeal,
+              icon: _saving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.save),
+              label: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: Text(
+                  _saving ? 'Đang lưu...' : 'Lưu bữa ăn',
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );

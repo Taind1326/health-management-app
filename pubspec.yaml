@@ -18,8 +18,11 @@ dependencies:
   path: ^1.9.1
 
 dev_dependencies:
+  integration_test:
+    sdk: flutter
   flutter_test:
     sdk: flutter
+  sqflite_common_ffi: ^2.4.7
 
   flutter_lints: ^6.0.0
 

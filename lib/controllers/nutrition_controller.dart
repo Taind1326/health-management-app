@@ -1,21 +1,49 @@
 import 'package:flutter/foundation.dart';
-import 'package:sqflite/sqflite.dart';
 
 import '../models/food.dart';
 import '../models/meal.dart';
 import '../models/meal_detail.dart';
-import '../utils/database_helper.dart';
+import '../repositories/nutrition_repository.dart';
+import '../services/auth_service.dart';
 
+/// Controller phân hệ Dinh dưỡng. Repository/SQLite là nguồn dữ liệu chính.
 class NutritionController extends ChangeNotifier {
-  NutritionController._();
+  NutritionController._internal()
+    : _repositoryFactory = _createRepository,
+      _now = DateTime.now;
 
-  static final NutritionController instance = NutritionController._();
+  static final NutritionController _instance = NutritionController._internal();
 
-  final DatabaseHelper _databaseHelper = DatabaseHelper();
+  factory NutritionController() => _instance;
+
+  NutritionController.forTesting(
+    NutritionRepository repository, {
+    DateTime Function()? now,
+  }) : _repositoryFactory = _createTestingRepository(repository),
+       _now = now ?? DateTime.now;
+
+  static NutritionRepository _createRepository(int userId) {
+    return NutritionRepository(userId);
+  }
+
+  static NutritionRepository Function(int) _createTestingRepository(
+    NutritionRepository repository,
+  ) {
+    return (int userId) {
+      return repository;
+    };
+  }
+
+  final NutritionRepository Function(int userId) _repositoryFactory;
+  final DateTime Function() _now;
+
+  NutritionRepository? _repository;
 
   int? _userId;
   bool _isLoading = false;
-  String? _error;
+  String? _errorMessage;
+  String? _refreshWarning;
+  DateTime? _loadedDate;
 
   List<Food> _foods = [];
   List<Meal> _todayMeals = [];
@@ -23,373 +51,104 @@ class NutritionController extends ChangeNotifier {
 
   String _selectedDietMode = 'Ăn uống cân bằng';
 
+  static const double maxMealQuantity = 100;
+  static const int maxFoodNameLength = 100;
+  static const double maxCalories = 100000;
+  static const double maxMacroGrams = 10000;
+  static const double maxPortionGrams = 10000;
+  static const int maxRecognizedFoods = 20;
+
   int? get currentUserId => _userId;
-
   bool get isLoading => _isLoading;
-
-  String? get error => _error;
-
-  List<Food> get foods => List.unmodifiable(_foods);
-
-  List<Meal> get todayMeals => List.unmodifiable(_todayMeals);
-
-  List<MealDetail> get mealDetails => List.unmodifiable(_mealDetails);
-
+  String? get errorMessage => _errorMessage;
+  String? get refreshWarning => _refreshWarning;
+  DateTime? get loadedDate => _loadedDate;
   String get selectedDietMode => _selectedDietMode;
 
-  void _validateUserId(int userId) {
+  List<Food> get foods => List.unmodifiable(_foods);
+  List<Meal> get todayMeals => List.unmodifiable(_todayMeals);
+  List<MealDetail> get mealDetails => List.unmodifiable(_mealDetails);
+
+  int _resolveUserId([int? userId]) {
+    final resolved = userId ?? AuthService().currentUser?.id;
+
+    if (resolved == null || resolved <= 0) {
+      throw StateError(
+        'Không tìm thấy tài khoản đăng nhập. Vui lòng đăng nhập lại.',
+      );
+    }
+
+    return resolved;
+  }
+
+  DateTime _today() {
+    final current = _now();
+
+    return DateTime(current.year, current.month, current.day);
+  }
+
+  bool _sameDay(DateTime? first, DateTime second) {
+    return first != null &&
+        first.year == second.year &&
+        first.month == second.month &&
+        first.day == second.day;
+  }
+
+  Future<void> ensureLoaded({bool force = false, int? userId}) async {
+    final uid = _resolveUserId(userId);
+    final today = _today();
+
+    if (!force &&
+        _userId == uid &&
+        _sameDay(_loadedDate, today) &&
+        _errorMessage == null) {
+      return;
+    }
+
+    await loadForUser(uid);
+  }
+
+  Future<void> loadForUser(int userId) async {
     if (userId <= 0) {
       throw ArgumentError('User ID không hợp lệ.');
     }
-  }
 
-  int get _requiredUserId {
-    final id = _userId;
-
-    if (id == null) {
-      throw StateError('NutritionController chưa được khởi tạo.');
-    }
-
-    return id;
-  }
-
-  // ============================================================
-  // CHUYỂN ĐỔI LOẠI BỮA ĂN
-  // ============================================================
-
-  String _mealTypeToDatabase(String mealType) {
-    switch (mealType.trim()) {
-      case 'Bữa sáng':
-      case 'breakfast':
-        return 'breakfast';
-
-      case 'Bữa trưa':
-      case 'lunch':
-        return 'lunch';
-
-      case 'Bữa tối':
-      case 'dinner':
-        return 'dinner';
-
-      case 'Bữa phụ':
-      case 'snack':
-        return 'snack';
-
-      default:
-        throw ArgumentError('Loại bữa ăn không hợp lệ.');
-    }
-  }
-
-  String _mealTypeFromDatabase(String mealType) {
-    switch (mealType) {
-      case 'breakfast':
-        return 'Bữa sáng';
-
-      case 'lunch':
-        return 'Bữa trưa';
-
-      case 'dinner':
-        return 'Bữa tối';
-
-      case 'snack':
-        return 'Bữa phụ';
-
-      default:
-        return mealType;
-    }
-  }
-
-  // ============================================================
-  // CHUYỂN ĐỔI CHẾ ĐỘ DINH DƯỠNG
-  // ============================================================
-
-  String _dietModeToDatabase(String mode) {
-    switch (mode.trim()) {
-      case 'Ăn uống cân bằng':
-      case 'balanced':
-        return 'balanced';
-
-      case 'Giảm cân':
-      case 'weight_loss':
-        return 'weight_loss';
-
-      case 'Tăng cơ':
-      case 'muscle_gain':
-        return 'muscle_gain';
-
-      case 'Ăn chay':
-      case 'vegetarian':
-        return 'vegetarian';
-
-      default:
-        throw ArgumentError('Chế độ dinh dưỡng không hợp lệ.');
-    }
-  }
-
-  String _dietModeFromDatabase(String mode) {
-    switch (mode) {
-      case 'balanced':
-        return 'Ăn uống cân bằng';
-
-      case 'weight_loss':
-        return 'Giảm cân';
-
-      case 'muscle_gain':
-        return 'Tăng cơ';
-
-      case 'vegetarian':
-        return 'Ăn chay';
-
-      default:
-        return 'Ăn uống cân bằng';
-    }
-  }
-
-  Meal _mealFromMap(Map<String, dynamic> map) {
-    final meal = Meal.fromMap(map);
-
-    return Meal(
-      id: meal.id,
-      userId: meal.userId,
-      mealType: _mealTypeFromDatabase(meal.mealType),
-      mealDate: meal.mealDate,
-    );
-  }
-
-  // ============================================================
-  // KIỂM TRA DỮ LIỆU MÓN ĂN
-  // ============================================================
-
-  void _validateFood(Food food) {
-    if (food.name.trim().isEmpty) {
-      throw ArgumentError('Tên món ăn không được để trống.');
-    }
-
-    final values = [food.calories, food.protein, food.carb, food.fat];
-
-    if (values.any((value) => !value.isFinite || value < 0)) {
-      throw ArgumentError('Thông tin dinh dưỡng không hợp lệ.');
-    }
-
-    if (food.portionGrams != null &&
-        (!food.portionGrams!.isFinite || food.portionGrams! <= 0)) {
-      throw ArgumentError('Khối lượng khẩu phần không hợp lệ.');
-    }
-  }
-
-  // ============================================================
-  // DỮ LIỆU MÓN ĂN MẶC ĐỊNH
-  // ============================================================
-
-  Future<void> _ensureDefaultFoods(
-    DatabaseExecutor executor,
-    int userId,
-  ) async {
-    // Giá trị tham khảo ước tính trên mỗi khẩu phần.
-    // Chỉ thêm món còn thiếu, không ghi đè món người dùng đã nhập.
-    final defaultFoods = <Map<String, Object?>>[
-      {
-        'name': 'Bánh mì trứng',
-        'calories': 350.0,
-        'protein': 20.0,
-        'carb': 40.0,
-        'fat': 12.0,
-        'portion_grams': 150.0,
-      },
-      {
-        'name': 'Bún thịt nướng',
-        'calories': 550.0,
-        'protein': 25.0,
-        'carb': 70.0,
-        'fat': 18.0,
-        'portion_grams': 350.0,
-      },
-      {
-        'name': 'Chuối',
-        'calories': 105.0,
-        'protein': 1.3,
-        'carb': 27.0,
-        'fat': 0.4,
-        'portion_grams': 118.0,
-      },
-      {
-        'name': 'Cơm cá',
-        'calories': 400.0,
-        'protein': 25.0,
-        'carb': 50.0,
-        'fat': 10.0,
-        'portion_grams': 350.0,
-      },
-      {
-        'name': 'Cơm gà',
-        'calories': 600.0,
-        'protein': 30.0,
-        'carb': 65.0,
-        'fat': 18.0,
-        'portion_grams': 400.0,
-      },
-      {
-        'name': 'Cơm trắng',
-        'calories': 260.0,
-        'protein': 5.0,
-        'carb': 57.0,
-        'fat': 0.6,
-        'portion_grams': 200.0,
-      },
-      {
-        'name': 'Khoai lang luộc',
-        'calories': 130.0,
-        'protein': 2.4,
-        'carb': 30.0,
-        'fat': 0.2,
-        'portion_grams': 150.0,
-      },
-      {
-        'name': 'Phở bò',
-        'calories': 450.0,
-        'protein': 30.0,
-        'carb': 55.0,
-        'fat': 12.0,
-        'portion_grams': 400.0,
-      },
-      {
-        'name': 'Salad rau củ',
-        'calories': 180.0,
-        'protein': 8.0,
-        'carb': 20.0,
-        'fat': 7.0,
-        'portion_grams': 200.0,
-      },
-      {
-        'name': 'Sữa chua',
-        'calories': 100.0,
-        'protein': 5.0,
-        'carb': 12.0,
-        'fat': 3.0,
-        'portion_grams': 100.0,
-      },
-      {
-        'name': 'Trứng gà luộc',
-        'calories': 78.0,
-        'protein': 6.3,
-        'carb': 0.6,
-        'fat': 5.3,
-        'portion_grams': 50.0,
-      },
-      {
-        'name': 'Ức gà luộc',
-        'calories': 165.0,
-        'protein': 31.0,
-        'carb': 0.0,
-        'fat': 3.6,
-        'portion_grams': 100.0,
-      },
-    ];
-
-    for (final food in defaultFoods) {
-      final existing = await executor.query(
-        'foods',
-        columns: ['id'],
-        where: 'user_id = ? AND name = ? COLLATE NOCASE',
-        whereArgs: [userId, food['name']],
-        limit: 1,
-      );
-
-      if (existing.isEmpty) {
-        await executor.insert('foods', {'user_id': userId, ...food});
-      }
-    }
-  }
-
-  // ============================================================
-  // KHỞI TẠO VÀ TẢI DỮ LIỆU
-  // ============================================================
-
-  Future<void> initialize(int userId) async {
-    _validateUserId(userId);
+    final changedUser = _userId != userId;
 
     _isLoading = true;
-    _error = null;
+    _errorMessage = null;
+    _refreshWarning = null;
+
+    if (changedUser) {
+      _userId = null;
+      _loadedDate = null;
+      _foods = [];
+      _todayMeals = [];
+      _mealDetails = [];
+      _selectedDietMode = 'Ăn uống cân bằng';
+      _repository = null;
+    }
+
     notifyListeners();
 
     try {
-      final db = await _databaseHelper.database;
+      final repository = _repositoryFactory(userId);
 
-      final userRows = await db.query(
-        'users',
-        columns: ['id'],
-        where: 'id = ?',
-        whereArgs: [userId],
-        limit: 1,
-      );
+      final snapshot = await repository.fetchSnapshot(date: _now());
 
-      if (userRows.isEmpty) {
-        throw StateError(
-          'Tài khoản chưa được đồng bộ với SQLite. '
-          'Cần tích hợp phần đăng nhập trước khi lưu dữ liệu.',
-        );
-      }
-
-      await db.transaction((txn) async {
-        await DatabaseHelper.ensureUserSettings(txn, userId);
-
-        await _ensureDefaultFoods(txn, userId);
-      });
-
-      final now = DateTime.now();
-      final start = DateTime(now.year, now.month, now.day);
-      final end = start.add(const Duration(days: 1));
-
-      final foodRows = await db.query(
-        'foods',
-        where: 'user_id = ?',
-        whereArgs: [userId],
-        orderBy: 'name COLLATE NOCASE ASC',
-      );
-
-      final mealRows = await db.query(
-        'meals',
-        where: 'user_id = ? AND meal_date >= ? AND meal_date < ?',
-        whereArgs: [userId, start.toIso8601String(), end.toIso8601String()],
-        orderBy: 'meal_date ASC',
-      );
-
-      final detailRows = await db.rawQuery(
-        '''
-        SELECT d.*
-        FROM meal_details d
-        INNER JOIN meals m ON m.id = d.meal_id
-        WHERE m.user_id = ?
-          AND m.meal_date >= ?
-          AND m.meal_date < ?
-        ORDER BY d.id ASC
-        ''',
-        [userId, start.toIso8601String(), end.toIso8601String()],
-      );
-
-      final settingRows = await db.query(
-        'user_settings',
-        columns: ['diet_mode'],
-        where: 'user_id = ?',
-        whereArgs: [userId],
-        limit: 1,
-      );
-
+      _repository = repository;
       _userId = userId;
+      _foods = snapshot.foods;
+      _todayMeals = snapshot.meals;
+      _mealDetails = snapshot.details;
 
-      _foods = foodRows.map((row) => Food.fromMap(row)).toList();
+      _selectedDietMode = NutritionRepository.dietModeFromDatabase(
+        snapshot.dietMode,
+      );
 
-      _todayMeals = mealRows.map((row) => _mealFromMap(row)).toList();
-
-      _mealDetails = detailRows
-          .map((row) => MealDetail.fromMap(row, userId: userId))
-          .toList();
-
-      _selectedDietMode = settingRows.isEmpty
-          ? 'Ăn uống cân bằng'
-          : _dietModeFromDatabase(settingRows.first['diet_mode'] as String);
+      _loadedDate = _today();
     } catch (e) {
-      _error = e.toString();
+      _errorMessage = e.toString();
       rethrow;
     } finally {
       _isLoading = false;
@@ -397,9 +156,48 @@ class NutritionController extends ChangeNotifier {
     }
   }
 
-  // ============================================================
-  // TRUY XUẤT DỮ LIỆU
-  // ============================================================
+  NutritionRepository get _activeRepository {
+    final repository = _repository;
+
+    if (_userId == null || repository == null) {
+      throw StateError(
+        'NutritionController chưa được khởi tạo cho tài khoản hiện tại.',
+      );
+    }
+
+    return repository;
+  }
+
+  int get _requiredUserId {
+    final userId = _userId;
+
+    if (userId == null || userId <= 0 || _repository == null) {
+      throw StateError(
+        'NutritionController chưa được khởi tạo cho tài khoản hiện tại.',
+      );
+    }
+
+    return userId;
+  }
+
+  Future<void> _refreshAfterSuccessfulWrite(int userId) async {
+    // Không đổi dữ liệu hiển thị nếu tài khoản đã chuyển
+    // trong lúc ghi SQLite.
+    if (_userId != userId) return;
+
+    try {
+      await loadForUser(userId);
+      _refreshWarning = null;
+    } catch (_) {
+      // DB đã ghi thành công: không ném lỗi trở lại View
+      // và không khiến người dùng nhấn Lưu lần nữa.
+      _refreshWarning =
+          'Dữ liệu đã lưu thành công nhưng chưa tải lại được. '
+          'Hãy làm mới màn hình; không cần lưu lại lần nữa.';
+
+      notifyListeners();
+    }
+  }
 
   Food? foodById(int id) {
     for (final food in _foods) {
@@ -410,51 +208,44 @@ class NutritionController extends ChangeNotifier {
   }
 
   List<MealDetail> detailsForMeal(int mealId) {
-    return _mealDetails.where((detail) => detail.mealId == mealId).toList();
+    return _mealDetails
+        .where((detail) => detail.mealId == mealId)
+        .toList(growable: false);
   }
 
-  // ============================================================
-  // MỤC TIÊU DINH DƯỠNG
-  // ============================================================
-
-  List<Map<String, double>> get _targets {
+  Map<String, double> get dailyNutritionTargets {
     switch (_selectedDietMode) {
       case 'Giảm cân':
-        return [
-          {'Calo': 1800, 'Protein': 100, 'Carb': 200, 'Chất béo': 60},
-        ];
+        return {'Calo': 1800, 'Protein': 100, 'Carb': 200, 'Chất béo': 60};
 
       case 'Tăng cơ':
-        return [
-          {'Calo': 2500, 'Protein': 130, 'Carb': 300, 'Chất béo': 80},
-        ];
+        return {'Calo': 2500, 'Protein': 130, 'Carb': 300, 'Chất béo': 80};
 
       case 'Ăn chay':
-        return [
-          {'Calo': 2000, 'Protein': 75, 'Carb': 275, 'Chất béo': 65},
-        ];
-
+      case 'Ăn uống cân bằng':
       default:
-        return [
-          {'Calo': 2000, 'Protein': 75, 'Carb': 275, 'Chất béo': 65},
-        ];
+        return {'Calo': 2000, 'Protein': 75, 'Carb': 275, 'Chất béo': 65};
     }
   }
 
-  Map<String, double> get dailyNutritionTargets => _targets.first;
-
-  // ============================================================
-  // TÍNH TOÁN DINH DƯỠNG
-  // ============================================================
-
-  double _nutrientForMeal(Meal meal, double Function(Food food) selector) {
-    double total = 0;
+  double _nutrientForMeal(Meal meal, double Function(Food) selector) {
+    var total = 0.0;
 
     for (final detail in detailsForMeal(meal.id)) {
       final food = foodById(detail.foodId);
 
-      if (food != null) {
-        total += selector(food) * detail.quantity;
+      if (food == null) continue;
+
+      final contribution = selector(food) * detail.quantity;
+
+      if (!contribution.isFinite) {
+        throw StateError('Kết quả tính dinh dưỡng không hợp lệ.');
+      }
+
+      total += contribution;
+
+      if (!total.isFinite) {
+        throw StateError('Tổng dinh dưỡng vượt giới hạn tính toán.');
       }
     }
 
@@ -465,23 +256,35 @@ class NutritionController extends ChangeNotifier {
     return _nutrientForMeal(meal, (food) => food.calories);
   }
 
-  double _totalToday(double Function(Food food) selector) {
-    double total = 0;
+  double _totalToday(double Function(Food) selector) {
+    var total = 0.0;
 
     for (final meal in _todayMeals) {
       total += _nutrientForMeal(meal, selector);
+
+      if (!total.isFinite) {
+        throw StateError('Tổng dinh dưỡng trong ngày không hợp lệ.');
+      }
     }
 
     return total;
   }
 
-  double get totalCaloriesToday => _totalToday((food) => food.calories);
+  double get totalCaloriesToday {
+    return _totalToday((food) => food.calories);
+  }
 
-  double get totalProteinToday => _totalToday((food) => food.protein);
+  double get totalProteinToday {
+    return _totalToday((food) => food.protein);
+  }
 
-  double get totalCarbToday => _totalToday((food) => food.carb);
+  double get totalCarbToday {
+    return _totalToday((food) => food.carb);
+  }
 
-  double get totalFatToday => _totalToday((food) => food.fat);
+  double get totalFatToday {
+    return _totalToday((food) => food.fat);
+  }
 
   Map<String, double> get todayNutritionValues {
     return {
@@ -502,9 +305,47 @@ class NutritionController extends ChangeNotifier {
     };
   }
 
-  // ============================================================
-  // THÊM MÓN ĂN THỦ CÔNG
-  // ============================================================
+  void _validateFoodInput({
+    required String name,
+    required double calories,
+    required double protein,
+    required double carb,
+    required double fat,
+    double? portionGrams,
+  }) {
+    final cleanName = name.trim();
+
+    if (cleanName.isEmpty || cleanName.length > maxFoodNameLength) {
+      throw ArgumentError(
+        'Tên món ăn phải có từ 1 đến $maxFoodNameLength ký tự.',
+      );
+    }
+
+    final values = [calories, protein, carb, fat];
+
+    if (values.any((value) => !value.isFinite || value < 0)) {
+      throw ArgumentError(
+        'Thông tin dinh dưỡng phải là số hữu hạn và không âm.',
+      );
+    }
+
+    if (calories > maxCalories ||
+        protein > maxMacroGrams ||
+        carb > maxMacroGrams ||
+        fat > maxMacroGrams) {
+      throw ArgumentError('Giá trị dinh dưỡng vượt giới hạn cho phép.');
+    }
+
+    if (portionGrams != null &&
+        (!portionGrams.isFinite ||
+            portionGrams <= 0 ||
+            portionGrams > maxPortionGrams)) {
+      throw ArgumentError(
+        'Khối lượng khẩu phần phải lớn hơn 0 '
+        'và không quá $maxPortionGrams g.',
+      );
+    }
+  }
 
   Future<Food> addFood({
     required String name,
@@ -514,12 +355,10 @@ class NutritionController extends ChangeNotifier {
     required double fat,
     double? portionGrams,
   }) async {
-    final userId = _requiredUserId;
+    final uid = _requiredUserId;
 
-    final food = Food(
-      id: 0,
-      userId: userId,
-      name: name.trim(),
+    _validateFoodInput(
+      name: name,
       calories: calories,
       protein: protein,
       carb: carb,
@@ -527,46 +366,92 @@ class NutritionController extends ChangeNotifier {
       portionGrams: portionGrams,
     );
 
-    _validateFood(food);
+    final repository = _activeRepository;
 
-    final db = await _databaseHelper.database;
-
-    final existing = await db.query(
-      'foods',
-      columns: ['id'],
-      where: 'user_id = ? AND name = ? COLLATE NOCASE',
-      whereArgs: [userId, food.name],
-      limit: 1,
+    final food = await repository.addFood(
+      Food(
+        id: 0,
+        userId: uid,
+        name: name.trim(),
+        calories: calories,
+        protein: protein,
+        carb: carb,
+        fat: fat,
+        portionGrams: portionGrams,
+      ),
     );
 
-    if (existing.isNotEmpty) {
-      throw StateError('Món ăn này đã có trong danh sách.');
+    if (_userId == uid && identical(_repository, repository)) {
+      _foods = [..._foods, food]
+        ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+
+      notifyListeners();
     }
 
-    final foodId = await db.insert('foods', {
-  'user_id': userId,
-  'name': food.name,
-  'calories': food.calories,
-  'protein': food.protein,
-  'carb': food.carb,
-  'fat': food.fat,
-  'portion_grams': food.portionGrams,
-});
+    await _refreshAfterSuccessfulWrite(uid);
 
-    await initialize(userId);
-
-    final savedFood = foodById(foodId);
-
-    if (savedFood == null) {
-      throw StateError('Đã lưu món ăn nhưng không tải lại được dữ liệu.');
-    }
-
-    return savedFood;
+    return food;
   }
 
-  // ============================================================
-  // THÊM BỮA ĂN
-  // ============================================================
+  Future<Food> updateFood({
+    required int foodId,
+    required String name,
+    required double calories,
+    required double protein,
+    required double carb,
+    required double fat,
+    double? portionGrams,
+  }) async {
+    final uid = _requiredUserId;
+
+    _validateFoodInput(
+      name: name,
+      calories: calories,
+      protein: protein,
+      carb: carb,
+      fat: fat,
+      portionGrams: portionGrams,
+    );
+
+    final repository = _activeRepository;
+
+    final food = await repository.updateFood(
+      Food(
+        id: foodId,
+        userId: uid,
+        name: name.trim(),
+        calories: calories,
+        protein: protein,
+        carb: carb,
+        fat: fat,
+        portionGrams: portionGrams,
+      ),
+    );
+
+    if (_userId == uid && identical(_repository, repository)) {
+      _foods = _foods.map((item) => item.id == food.id ? food : item).toList();
+
+      notifyListeners();
+    }
+
+    await _refreshAfterSuccessfulWrite(uid);
+
+    return food;
+  }
+
+  Future<void> deleteFood(int foodId) async {
+    final uid = _requiredUserId;
+    final repository = _activeRepository;
+
+    await repository.deleteFood(foodId);
+
+    if (_userId == uid && identical(_repository, repository)) {
+      _foods = _foods.where((food) => food.id != foodId).toList();
+      notifyListeners();
+    }
+
+    await _refreshAfterSuccessfulWrite(uid);
+  }
 
   Future<Meal> addMeal({
     required String mealType,
@@ -574,146 +459,141 @@ class NutritionController extends ChangeNotifier {
     required double quantity,
     DateTime? mealDate,
   }) async {
-    final userId = _requiredUserId;
+    final uid = _requiredUserId;
 
-    if (!quantity.isFinite || quantity <= 0) {
-      throw ArgumentError('Số khẩu phần phải lớn hơn 0.');
+    if (!quantity.isFinite || quantity <= 0 || quantity > maxMealQuantity) {
+      throw ArgumentError(
+        'Số khẩu phần phải lớn hơn 0 '
+        'và không vượt quá $maxMealQuantity.',
+      );
     }
 
-    final databaseMealType = _mealTypeToDatabase(mealType);
-    final date = mealDate ?? DateTime.now();
+    final meal = await _activeRepository.addMeal(
+      mealType: mealType,
+      foodId: foodId,
+      quantity: quantity,
+      mealDate: mealDate,
+    );
 
-    final db = await _databaseHelper.database;
-
-    final meal = await db.transaction((txn) async {
-      final foodRows = await txn.query(
-        'foods',
-        columns: ['id'],
-        where: 'id = ? AND user_id = ?',
-        whereArgs: [foodId, userId],
-        limit: 1,
-      );
-
-      if (foodRows.isEmpty) {
-        throw StateError('Không tìm thấy món ăn thuộc tài khoản này.');
-      }
-
-      final mealId = await txn.insert('meals', {
-        'user_id': userId,
-        'meal_type': databaseMealType,
-        'meal_date': date.toIso8601String(),
-      });
-
-      await txn.insert('meal_details', {
-        'meal_id': mealId,
-        'food_id': foodId,
-        'quantity': quantity,
-      });
-
-      return Meal(
-        id: mealId,
-        userId: userId,
-        mealType: mealType,
-        mealDate: date,
-      );
-    });
-
-    await initialize(userId);
+    await _refreshAfterSuccessfulWrite(uid);
 
     return meal;
   }
-
-  // ============================================================
-  // LƯU MÓN ĂN ĐƯỢC NHẬN DIỆN BẰNG AI
-  // ============================================================
 
   Future<Meal> addRecognizedMeal({
     required String mealType,
     required List<Food> recognizedFoods,
     DateTime? mealDate,
   }) async {
-    final userId = _requiredUserId;
+    final uid = _requiredUserId;
 
-    if (recognizedFoods.isEmpty) {
-      throw ArgumentError('Không có món ăn để lưu.');
+    if (recognizedFoods.isEmpty ||
+        recognizedFoods.length > maxRecognizedFoods) {
+      throw ArgumentError(
+        'Số món ăn cần lưu phải từ 1 đến $maxRecognizedFoods.',
+      );
     }
 
     for (final food in recognizedFoods) {
-      _validateFood(food);
-    }
-
-    final databaseMealType = _mealTypeToDatabase(mealType);
-    final date = mealDate ?? DateTime.now();
-
-    final db = await _databaseHelper.database;
-
-    final mealId = await db.transaction((txn) async {
-      final id = await txn.insert('meals', {
-        'user_id': userId,
-        'meal_type': databaseMealType,
-        'meal_date': date.toIso8601String(),
-      });
-
-      for (final item in recognizedFoods) {
-        final foodId = await txn.insert(
-          'foods',
-          Food(
-            id: 0,
-            userId: userId,
-            name: item.name.trim(),
-            calories: item.calories,
-            protein: item.protein,
-            carb: item.carb,
-            fat: item.fat,
-            portionGrams: item.portionGrams,
-          ).toMap(),
-        );
-
-        await txn.insert('meal_details', {
-          'meal_id': id,
-          'food_id': foodId,
-          'quantity': 1.0,
-        });
+      if (food.userId != uid) {
+        throw StateError('Món ăn không thuộc tài khoản hiện tại.');
       }
 
-      return id;
-    });
+      _validateFoodInput(
+        name: food.name,
+        calories: food.calories,
+        protein: food.protein,
+        carb: food.carb,
+        fat: food.fat,
+        portionGrams: food.portionGrams,
+      );
+    }
 
-    await initialize(userId);
+    final meal = await _activeRepository.addRecognizedMeal(
+      mealType: mealType,
+      recognizedFoods: recognizedFoods,
+      mealDate: mealDate,
+    );
 
-    return Meal(id: mealId, userId: userId, mealType: mealType, mealDate: date);
+    await _refreshAfterSuccessfulWrite(uid);
+
+    return meal;
   }
 
-  // ============================================================
-  // CẬP NHẬT CHẾ ĐỘ DINH DƯỠNG
-  // ============================================================
+  Future<Meal> updateMeal({
+    required int mealId,
+    required String mealType,
+    required DateTime mealDate,
+  }) async {
+    final uid = _requiredUserId;
+    final repository = _activeRepository;
+
+    final updatedMeal = await repository.updateMeal(
+      mealId: mealId,
+      mealType: mealType,
+      mealDate: mealDate,
+    );
+
+    if (_userId == uid && identical(_repository, repository)) {
+      await _refreshAfterSuccessfulWrite(uid);
+    }
+
+    return updatedMeal;
+  }
+
+  Future<void> updateMealQuantity({
+    required int mealId,
+    required int detailId,
+    required double quantity,
+  }) async {
+    final uid = _requiredUserId;
+
+    if (!quantity.isFinite || quantity <= 0 || quantity > maxMealQuantity) {
+      throw ArgumentError(
+        'Số khẩu phần phải lớn hơn 0 '
+        'và không vượt quá $maxMealQuantity.',
+      );
+    }
+
+    await _activeRepository.updateMealQuantity(
+      mealId: mealId,
+      detailId: detailId,
+      quantity: quantity,
+    );
+
+    await _refreshAfterSuccessfulWrite(uid);
+  }
+
+  Future<void> deleteMeal(int mealId) async {
+    final uid = _requiredUserId;
+
+    await _activeRepository.deleteMeal(mealId);
+
+    await _refreshAfterSuccessfulWrite(uid);
+  }
+
+  Future<MealDaySnapshot> loadMealsForDate(DateTime date) {
+    return _activeRepository.fetchMealsForDate(date);
+  }
 
   Future<void> updateDietMode(String mode) async {
-    final userId = _requiredUserId;
-    final databaseMode = _dietModeToDatabase(mode);
+    final uid = _requiredUserId;
+    final repository = _activeRepository;
 
-    final db = await _databaseHelper.database;
+    await repository.updateDietMode(mode);
 
-    await db.transaction((txn) async {
-      await DatabaseHelper.ensureUserSettings(txn, userId);
+    if (_userId != uid || !identical(_repository, repository)) {
+      return;
+    }
 
-      await txn.update(
-        'user_settings',
-        {'diet_mode': databaseMode},
-        where: 'user_id = ?',
-        whereArgs: [userId],
-      );
-    });
+    _selectedDietMode = NutritionRepository.dietModeFromDatabase(
+      NutritionRepository.dietModeToDatabase(mode),
+    );
 
-    _selectedDietMode = _dietModeFromDatabase(databaseMode);
     notifyListeners();
   }
-}
 
-String formatNutritionValue(double value) {
-  if (value == value.roundToDouble()) {
-    return value.toInt().toString();
+  Future<void> refresh() async {
+    await loadForUser(_resolveUserId());
   }
-
-  return value.toStringAsFixed(1);
 }

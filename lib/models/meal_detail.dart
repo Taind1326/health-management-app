@@ -14,7 +14,7 @@ class MealDetail {
   });
 
   factory MealDetail.fromMap(
-    Map<String, dynamic> map, {
+    Map<String, Object?> map, {
     required int userId,
   }) {
     return MealDetail(
@@ -26,8 +26,9 @@ class MealDetail {
     );
   }
 
-  Map<String, Object?> toMap() {
+  Map<String, Object?> toMap({bool includeId = false}) {
     return {
+      if (includeId) 'id': id,
       'meal_id': mealId,
       'food_id': foodId,
       'quantity': quantity,

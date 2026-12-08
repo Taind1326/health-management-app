@@ -2,76 +2,117 @@ import 'package:flutter/material.dart';
 
 import '../../controllers/nutrition_controller.dart';
 import '../../models/food.dart';
+import '../../utils/nutrition_format.dart';
+import '../../widgets/aurora_page.dart';
+import '../../widgets/tv1_glass_widgets.dart';
 import 'add_food_screen.dart';
 import 'food_detail_screen.dart';
 
-class FoodListScreen extends StatelessWidget {
+class FoodListScreen extends StatefulWidget {
   const FoodListScreen({super.key});
 
-  Future<void> _openAddFood(BuildContext context) async {
+  @override
+  State<FoodListScreen> createState() => _FoodListScreenState();
+}
+
+class _FoodListScreenState extends State<FoodListScreen> {
+  final NutritionController controller = NutritionController();
+
+  Future<void> _openAddFood() async {
     await Navigator.push<Food>(
       context,
-      MaterialPageRoute<Food>(builder: (context) => const AddFoodScreen()),
+      MaterialPageRoute<Food>(
+        builder: (_) => const AddFoodScreen(),
+      ),
+    );
+  }
+
+  Future<void> _openDetail(Food food) async {
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => FoodDetailScreen(food: food),
+      ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final controller = NutritionController.instance;
-
-    return Scaffold(
-      appBar: AppBar(title: const Text('Danh sách món ăn')),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _openAddFood(context),
-        icon: const Icon(Icons.add),
-        label: const Text('Thêm món ăn'),
-      ),
+    return AuroraPage(
+      title: 'Danh sách món ăn',
+      actions: [
+        IconButton(
+          onPressed: _openAddFood,
+          icon: const Icon(Icons.add),
+        ),
+      ],
       body: AnimatedBuilder(
         animation: controller,
-        builder: (context, child) {
-          if (controller.isLoading && controller.foods.isEmpty) {
-            return const Center(child: CircularProgressIndicator());
-          }
-
+        builder: (context, _) {
           final foods = controller.foods;
 
-          if (foods.isEmpty) {
-            return const Center(child: Text('Chưa có món ăn trong danh sách.'));
-          }
-
-          return ListView.separated(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
-            itemCount: foods.length,
-            separatorBuilder: (context, index) {
-              return const SizedBox(height: 10);
-            },
-            itemBuilder: (context, index) {
-              final Food food = foods[index];
-
-              return Card(
-                child: ListTile(
-                  leading: const CircleAvatar(child: Icon(Icons.restaurant)),
-                  title: Text(
-                    food.name,
-                    style: const TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                  subtitle: Text(
-                    '${formatNutritionValue(food.calories)} kcal / khẩu phần',
-                  ),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () {
-                    Navigator.push<void>(
-                      context,
-                      MaterialPageRoute<void>(
-                        builder: (context) {
-                          return FoodDetailScreen(food: food);
-                        },
-                      ),
-                    );
-                  },
+          return ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              if (controller.refreshWarning != null) ...[
+                Tv1GlassCard(
+                  surfaceColor: const Color(0x55B45309),
+                  child: Text(controller.refreshWarning!),
                 ),
-              );
-            },
+                const SizedBox(height: 10),
+              ],
+              if (foods.isEmpty)
+                Tv1GlassCard(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Text(
+                        'Chưa có món ăn trong danh sách.',
+                      ),
+                      const SizedBox(height: 12),
+                      FilledButton.icon(
+                        onPressed: _openAddFood,
+                        icon: const Icon(Icons.add),
+                        label: const Text('Thêm món ăn'),
+                      ),
+                    ],
+                  ),
+                )
+              else
+                ...foods.map(
+                  (food) => Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Tv1GlassCard(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 2,
+                      ),
+                      child: ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const CircleAvatar(
+                          backgroundColor: Color(0x3345D6E8),
+                          child: Icon(
+                            Icons.restaurant,
+                            color: Colors.white,
+                          ),
+                        ),
+                        title: Text(
+                          food.name,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        subtitle: Text(
+                          '${formatNutritionValue(food.calories)} '
+                          'kcal / khẩu phần',
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => _openDetail(food),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
           );
         },
       ),

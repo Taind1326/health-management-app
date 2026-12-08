@@ -4,7 +4,12 @@ import 'package:sqflite/sqflite.dart';
 /// Database SQLite dùng chung cho toàn bộ ứng dụng.
 /// Không chứa dữ liệu mẫu hoặc logic riêng của từng module.
 class DatabaseHelper {
-  DatabaseHelper._internal();
+  DatabaseHelper._internal() : _databasePath = null;
+
+  /// Chỉ dùng cho test với file database riêng.
+  DatabaseHelper.forTesting(String path) : _databasePath = path;
+
+  final String? _databasePath;
 
   static final DatabaseHelper _instance = DatabaseHelper._internal();
 
@@ -13,19 +18,21 @@ class DatabaseHelper {
   static DatabaseHelper get instance => _instance;
 
   static const databaseName = 'health_app.db';
-  static const databaseVersion = 2;
+  static const databaseVersion = 3;
 
-  // Dùng chung Future để các module mở đồng thời vẫn chỉ khởi tạo một lần.
+  // Dùng chung Future để các module mở đồng thời
+  // vẫn chỉ khởi tạo một lần.
   Future<Database>? _opening;
 
   Future<Database> get database => _opening ??= _openDatabase();
 
   Future<Database> _openDatabase() async {
     try {
-      final directory = await getDatabasesPath();
+      final path =
+          _databasePath ?? p.join(await getDatabasesPath(), databaseName);
 
       return await openDatabase(
-        p.join(directory, databaseName),
+        path,
         version: databaseVersion,
         onConfigure: (db) async {
           await db.execute('PRAGMA foreign_keys = ON');
@@ -40,6 +47,7 @@ class DatabaseHelper {
       );
     } catch (_) {
       _opening = null;
+      // Cho phép thử mở lại khi lần trước thất bại.
       rethrow;
     }
   }
@@ -49,71 +57,156 @@ class DatabaseHelper {
     int oldVersion,
     int newVersion,
   ) async {
-    // Version 2: hỗ trợ thêm loại bữa phụ (snack).
-    // Giữ nguyên ID và dữ liệu bữa ăn/chi tiết bữa ăn hiện có.
-    if (oldVersion < 2 && newVersion >= 2) {
+    // Database v2 của nhánh hiện tại đã hỗ trợ Bữa phụ.
+    // Migration v3 cần bổ sung email và cấu trúc tồn kho TV5.
+    //
+    // Kiểm tra oldVersion < 3 để xử lý cả:
+    // - Database v2 của nhánh cũ.
+    // - Database v2 đã có sẵn cấu trúc tồn kho TV5.
+    // - Database v1 được nâng trực tiếp lên v3.
+    if (oldVersion < 3 && newVersion >= 3) {
+      await _addColumnIfMissing(
+        db,
+        'users',
+        'email',
+        'email TEXT COLLATE NOCASE',
+      );
+
+      await db.execute(
+        'CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email '
+        'ON users(email COLLATE NOCASE)',
+      );
+
+      // Bổ sung số lượng tồn kho cho thuốc.
+      await _addColumnIfMissing(
+        db,
+        'medications',
+        'stock_amount',
+        'stock_amount REAL CHECK(stock_amount IS NULL OR stock_amount >= 0)',
+      );
+
+      // Bổ sung liên kết thuốc vào lịch sử uống thuốc.
+      await _addColumnIfMissing(
+        db,
+        'medication_logs',
+        'medication_id',
+        'medication_id TEXT REFERENCES medications(id) ON DELETE SET NULL',
+      );
+
+      await _addColumnIfMissing(
+        db,
+        'medication_logs',
+        'stock_deducted',
+        'stock_deducted REAL NOT NULL DEFAULT 0 CHECK(stock_deducted >= 0)',
+      );
+
+      // Khôi phục liên kết từ lịch uống sang lịch sử uống
+      // đối với những bản ghi chưa có medication_id.
       await db.execute('''
-        CREATE TABLE meals_new (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          user_id INTEGER NOT NULL
-            REFERENCES users(id) ON DELETE CASCADE,
-          meal_type TEXT NOT NULL CHECK(meal_type IN
-            ('breakfast','lunch','dinner','snack')),
-          meal_date TEXT NOT NULL
+        UPDATE medication_logs
+        SET medication_id = (
+          SELECT medication_id
+          FROM medication_schedules
+          WHERE medication_schedules.id = medication_logs.schedule_id
         )
+        WHERE medication_id IS NULL AND schedule_id IS NOT NULL
       ''');
 
-      await db.execute(
-        'INSERT INTO meals_new (id, user_id, meal_type, meal_date) '
-        'SELECT id, user_id, meal_type, meal_date FROM meals',
-      );
+      // Tạo bảng và index tồn kho nếu chưa tồn tại.
+      await db.execute(_stockTable);
+      await db.execute(_stockIndex);
 
-      await db.execute('''
-        CREATE TABLE meal_details_new (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          meal_id INTEGER NOT NULL
-            REFERENCES meals_new(id) ON DELETE CASCADE,
-          food_id INTEGER NOT NULL
-            REFERENCES foods(id) ON DELETE RESTRICT,
-          quantity REAL NOT NULL CHECK(quantity > 0)
-        )
-      ''');
+      // Chỉ rebuild meals nếu database chưa hỗ trợ Bữa phụ.
+      // Database v2 của nhánh hiện tại đã có snack nên sẽ không rebuild.
+      await _ensureMealsSupportSnack(db);
+    }
+  }
 
-      await db.execute(
-        'INSERT INTO meal_details_new '
-        '(id, meal_id, food_id, quantity) '
-        'SELECT id, meal_id, food_id, quantity FROM meal_details',
-      );
+  static Future<void> _addColumnIfMissing(
+    Database db,
+    String table,
+    String column,
+    String definition,
+  ) async {
+    final columns = await db.rawQuery('PRAGMA table_info($table)');
 
-      // Xóa bảng con trước bảng cha cũ để không vi phạm khóa ngoại.
-      await db.execute('DROP TABLE meal_details');
-      await db.execute('DROP TABLE meals');
-
-      await db.execute('ALTER TABLE meals_new RENAME TO meals');
-
-      await db.execute('ALTER TABLE meal_details_new RENAME TO meal_details');
-
-      // Các index cũ bị xóa cùng bảng, vì vậy cần tạo lại.
-      await db.execute(
-        'CREATE INDEX idx_meals_user_time '
-        'ON meals(user_id, meal_date)',
-      );
-
-      await db.execute(
-        'CREATE INDEX idx_details_meal '
-        'ON meal_details(meal_id)',
-      );
-
-      await db.execute(
-        'CREATE INDEX idx_details_food '
-        'ON meal_details(food_id)',
-      );
-
-      return;
+    if (columns.isEmpty) {
+      throw StateError('Không tìm thấy bảng $table trong migration.');
     }
 
-    throw UnsupportedError(
-      'Chưa có migration từ version $oldVersion lên $newVersion.',
+    if (!columns.any((row) => row['name'] == column)) {
+      await db.execute('ALTER TABLE $table ADD COLUMN $definition');
+    }
+  }
+
+  static Future<void> _ensureMealsSupportSnack(Database db) async {
+    final rows = await db.rawQuery('''
+      SELECT sql FROM sqlite_master
+      WHERE type = 'table' AND name = 'meals'
+      LIMIT 1
+    ''');
+
+    if (rows.isEmpty) {
+      throw StateError('Không tìm thấy bảng meals trong migration v3.');
+    }
+
+    final sql = (rows.first['sql'] ?? '').toString().toLowerCase();
+
+    if (sql.contains('snack')) return;
+
+    await db.execute('''
+      CREATE TABLE meals_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL
+          REFERENCES users(id) ON DELETE CASCADE,
+        meal_type TEXT NOT NULL CHECK(meal_type IN
+          ('breakfast','lunch','dinner','snack')),
+        meal_date TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      INSERT INTO meals_new (id, user_id, meal_type, meal_date)
+      SELECT id, user_id, meal_type, meal_date FROM meals
+    ''');
+
+    // Tạo lại bảng con trỏ tới meals_new trước khi bỏ hai bảng cũ.
+    await db.execute('''
+      CREATE TABLE meal_details_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        meal_id INTEGER NOT NULL
+          REFERENCES meals_new(id) ON DELETE CASCADE,
+        food_id INTEGER NOT NULL
+          REFERENCES foods(id) ON DELETE RESTRICT,
+        quantity REAL NOT NULL CHECK(quantity > 0)
+      )
+    ''');
+
+    await db.execute('''
+      INSERT INTO meal_details_new (id, meal_id, food_id, quantity)
+      SELECT id, meal_id, food_id, quantity FROM meal_details
+    ''');
+
+    // Xóa bảng con cũ trước bảng cha cũ để không vi phạm FK.
+    await db.execute('DROP TABLE meal_details');
+    await db.execute('DROP TABLE meals');
+
+    await db.execute('ALTER TABLE meals_new RENAME TO meals');
+    await db.execute('ALTER TABLE meal_details_new RENAME TO meal_details');
+
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_meals_user_time '
+      'ON meals(user_id, meal_date)',
+    );
+
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_details_meal '
+      'ON meal_details(meal_id)',
+    );
+
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_details_food '
+      'ON meal_details(food_id)',
     );
   }
 
@@ -136,6 +229,7 @@ class DatabaseHelper {
     final db = await database;
 
     await db.transaction((txn) async {
+      // Xóa chi tiết qua meals trước khi cascade xóa foods.
       await txn.delete('meals', where: 'user_id = ?', whereArgs: [userId]);
 
       await txn.delete('users', where: 'id = ?', whereArgs: [userId]);
@@ -155,34 +249,6 @@ class DatabaseHelper {
 
     _opening = null;
   }
-
-  /// Chỉ sử dụng trong môi trường kiểm thử.
-  Future<void> resetForTesting() async {
-    final directory = await getDatabasesPath();
-    final databasePath = p.join(directory, databaseName);
-
-    final opening = _opening;
-
-    if (opening != null) {
-      try {
-        final db = await opening;
-
-        if (db.isOpen) {
-          await db.close();
-        }
-      } catch (_) {
-        // Database có thể chưa mở thành công.
-      } finally {
-        _opening = null;
-      }
-    }
-
-    await deleteDatabase(databasePath);
-  }
-
-  // ============================================================
-  // CẤU TRÚC DATABASE
-  // ============================================================
 
   static const List<String> _schema = [
     '''CREATE TABLE users (
@@ -227,7 +293,8 @@ class DatabaseHelper {
       recorded_at TEXT NOT NULL,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
-      CHECK((metric_type = 'blood_pressure' AND value2 IS NOT NULL AND value2 > 0)
+      CHECK((metric_type = 'blood_pressure'
+        AND value2 IS NOT NULL AND value2 > 0)
         OR (metric_type <> 'blood_pressure' AND value2 IS NULL)),
       CHECK((metric_type = 'blood_pressure' AND unit = 'mmHg')
         OR (metric_type = 'heart_rate' AND unit = 'bpm')
@@ -296,19 +363,23 @@ class DatabaseHelper {
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       name TEXT NOT NULL CHECK(length(trim(name)) > 0),
       dosage REAL NOT NULL CHECK(dosage > 0),
-      unit TEXT NOT NULL CHECK(unit IN ('viên','ml','gói','giọt','nhát xịt')),
-      note TEXT NOT NULL DEFAULT ''
+      unit TEXT NOT NULL CHECK(unit IN
+        ('viên','ml','gói','giọt','nhát xịt')),
+      note TEXT NOT NULL DEFAULT '',
+      stock_amount REAL CHECK(stock_amount IS NULL OR stock_amount >= 0)
     )''',
 
     '''CREATE TABLE medication_schedules (
       id TEXT NOT NULL PRIMARY KEY,
-      medication_id TEXT NOT NULL REFERENCES medications(id) ON DELETE CASCADE,
+      medication_id TEXT NOT NULL
+        REFERENCES medications(id) ON DELETE CASCADE,
       start_date TEXT NOT NULL,
       end_date TEXT,
       hour INTEGER NOT NULL CHECK(hour BETWEEN 0 AND 23),
       minute INTEGER NOT NULL CHECK(minute BETWEEN 0 AND 59),
-      repeat_type TEXT NOT NULL CHECK(repeat_type IN
-        ('once','daily','selected_weekdays')),
+      repeat_type TEXT NOT NULL CHECK(
+        repeat_type IN ('once','daily','selected_weekdays')
+      ),
       weekdays TEXT NOT NULL DEFAULT '[]',
       is_enabled INTEGER NOT NULL DEFAULT 1 CHECK(is_enabled IN (0,1)),
       CHECK(end_date IS NULL OR end_date >= start_date)
@@ -317,14 +388,19 @@ class DatabaseHelper {
     '''CREATE TABLE medication_logs (
       id TEXT NOT NULL PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      schedule_id TEXT REFERENCES medication_schedules(id) ON DELETE SET NULL,
+      schedule_id TEXT
+        REFERENCES medication_schedules(id) ON DELETE SET NULL,
       scheduled_at TEXT NOT NULL,
       taken_at TEXT,
       status TEXT NOT NULL CHECK(status IN ('taken','skipped')),
-      medication_name TEXT NOT NULL CHECK(length(trim(medication_name)) > 0),
+      medication_name TEXT NOT NULL
+        CHECK(length(trim(medication_name)) > 0),
       dosage REAL NOT NULL CHECK(dosage > 0),
       unit TEXT NOT NULL,
       note TEXT NOT NULL DEFAULT '',
+      medication_id TEXT
+        REFERENCES medications(id) ON DELETE SET NULL,
+      stock_deducted REAL NOT NULL DEFAULT 0 CHECK(stock_deducted >= 0),
       UNIQUE(schedule_id, scheduled_at),
       CHECK((status = 'taken' AND taken_at IS NOT NULL)
         OR (status = 'skipped' AND taken_at IS NULL))
@@ -340,11 +416,13 @@ class DatabaseHelper {
       end_date TEXT,
       hour INTEGER NOT NULL CHECK(hour BETWEEN 0 AND 23),
       minute INTEGER NOT NULL CHECK(minute BETWEEN 0 AND 59),
-      repeat_type TEXT NOT NULL CHECK(repeat_type IN
-        ('once','daily','selected_weekdays')),
+      repeat_type TEXT NOT NULL CHECK(
+        repeat_type IN ('once','daily','selected_weekdays')
+      ),
       weekdays TEXT NOT NULL DEFAULT '[]',
       is_enabled INTEGER NOT NULL DEFAULT 1 CHECK(is_enabled IN (0,1)),
-      medication_schedule_id TEXT REFERENCES medication_schedules(id) ON DELETE CASCADE,
+      medication_schedule_id TEXT
+        REFERENCES medication_schedules(id) ON DELETE CASCADE,
       CHECK(end_date IS NULL OR end_date >= start_date),
       CHECK(medication_schedule_id IS NULL OR type = 'medication')
     )''',
@@ -353,24 +431,55 @@ class DatabaseHelper {
       user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
       water_goal_ml INTEGER NOT NULL DEFAULT 2000 CHECK(water_goal_ml > 0),
       step_goal INTEGER NOT NULL DEFAULT 10000 CHECK(step_goal > 0),
-      activity_goal_minutes INTEGER NOT NULL DEFAULT 30 CHECK(activity_goal_minutes > 0),
-      sleep_goal_minutes INTEGER NOT NULL DEFAULT 480 CHECK(sleep_goal_minutes > 0),
+      activity_goal_minutes INTEGER NOT NULL DEFAULT 30
+        CHECK(activity_goal_minutes > 0),
+      sleep_goal_minutes INTEGER NOT NULL DEFAULT 480
+        CHECK(sleep_goal_minutes > 0),
       diet_mode TEXT NOT NULL DEFAULT 'balanced' CHECK(diet_mode IN
         ('balanced','weight_loss','muscle_gain','vegetarian'))
     )''',
 
+    _stockTable,
+    _stockIndex,
+
     'CREATE INDEX idx_goals_user ON health_goals(user_id)',
-    'CREATE INDEX idx_metrics_user_type_time ON health_metrics(user_id, metric_type, recorded_at)',
-    'CREATE INDEX idx_activities_user_time ON activities(user_id, recorded_at)',
+    'CREATE INDEX idx_metrics_user_type_time '
+        'ON health_metrics(user_id, metric_type, recorded_at)',
+    'CREATE INDEX idx_activities_user_time '
+        'ON activities(user_id, recorded_at)',
     'CREATE INDEX idx_foods_user ON foods(user_id)',
     'CREATE INDEX idx_meals_user_time ON meals(user_id, meal_date)',
     'CREATE INDEX idx_details_meal ON meal_details(meal_id)',
     'CREATE INDEX idx_details_food ON meal_details(food_id)',
-    'CREATE INDEX idx_water_user_time ON water_records(user_id, recorded_at)',
+    'CREATE INDEX idx_water_user_time '
+        'ON water_records(user_id, recorded_at)',
     'CREATE INDEX idx_medications_user ON medications(user_id)',
-    'CREATE INDEX idx_schedules_medication ON medication_schedules(medication_id)',
-    'CREATE INDEX idx_logs_user_time ON medication_logs(user_id, scheduled_at)',
+    'CREATE INDEX idx_schedules_medication '
+        'ON medication_schedules(medication_id)',
+    'CREATE INDEX idx_logs_user_time '
+        'ON medication_logs(user_id, scheduled_at)',
     'CREATE INDEX idx_reminders_user ON reminders(user_id)',
-    'CREATE INDEX idx_reminders_schedule ON reminders(medication_schedule_id)',
+    'CREATE INDEX idx_reminders_schedule '
+        'ON reminders(medication_schedule_id)',
   ];
+
+  static const _stockTable = '''
+    CREATE TABLE IF NOT EXISTS medication_stock_movements (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      medication_id TEXT NOT NULL
+        REFERENCES medications(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL
+        REFERENCES users(id) ON DELETE CASCADE,
+      log_id TEXT
+        REFERENCES medication_logs(id) ON DELETE SET NULL,
+      delta REAL NOT NULL,
+      balance_after REAL NOT NULL CHECK(balance_after >= 0),
+      reason TEXT NOT NULL,
+      recorded_at TEXT NOT NULL
+    )
+  ''';
+
+  static const _stockIndex =
+      'CREATE INDEX IF NOT EXISTS idx_stock_medication_time '
+      'ON medication_stock_movements(medication_id, recorded_at)';
 }
