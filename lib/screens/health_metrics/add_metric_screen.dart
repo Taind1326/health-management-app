@@ -135,22 +135,23 @@ class _AddMetricScreenState extends State<AddMetricScreen> {
   }
 
   Future<void> _openFlashHeartRateScanner() async {
-    final measuredBpm = await Navigator.push<int>(
+    final measuredBpm = await Navigator.push<num>(
       context,
       MaterialPageRoute(
         builder: (_) => const HeartRateMeasureScreen(returnValueOnly: true),
       ),
     );
     if (measuredBpm != null && mounted) {
+      final bpmInt = measuredBpm.round();
       setState(() {
-        _valueController.text = measuredBpm.toString();
+        _valueController.text = bpmInt.toString();
         if (_noteController.text.trim().isEmpty) {
           _noteController.text = 'Đo bằng cảm biến đèn Flash PPG';
         }
       });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Đã điền kết quả đo Flash PPG: $measuredBpm bpm'),
+          content: Text('Đã điền kết quả đo Flash PPG: $bpmInt bpm'),
           backgroundColor: const Color(0xFF059669),
         ),
       );
@@ -618,14 +619,15 @@ class _AddMetricScreenState extends State<AddMetricScreen> {
                     _buildInputFields(),
                     _buildLiveAssessmentPreview(),
                     const SizedBox(height: 18),
-                    Container(
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.10),
+                    Material(
+                      color: Colors.white.withValues(alpha: 0.10),
+                      shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
+                        side: BorderSide(
                           color: Colors.white.withValues(alpha: 0.25),
                         ),
                       ),
+                      clipBehavior: Clip.antiAlias,
                       child: ListTile(
                         title: const Text(
                           'Thời gian',
