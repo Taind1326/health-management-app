@@ -1,279 +1,179 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
+import '../../controllers/nutrition_controller.dart';
 import '../../models/meal.dart';
+import '../../services/auth_service.dart';
+import '../../utils/nutrition_format.dart';
+import '../../widgets/aurora_page.dart';
+import '../../widgets/tv1_glass_widgets.dart';
 import 'add_meal_screen.dart';
 import 'diet_plan_screen.dart';
 import 'food_image_analysis_screen.dart';
 import 'food_list_screen.dart';
-import 'nutrition_store.dart';
-import 'water_history_screen.dart';
+import 'meal_history_screen.dart';
 import 'water_screen.dart';
 
 class NutritionScreen extends StatefulWidget {
   const NutritionScreen({super.key});
 
   @override
-  State<NutritionScreen> createState() =>
-      _NutritionScreenState();
+  State<NutritionScreen> createState() => _NutritionScreenState();
 }
 
-class _NutritionScreenState extends State<NutritionScreen> {
-  final NutritionStore store = NutritionStore.instance;
+class _NutritionScreenState extends State<NutritionScreen>
+    with WidgetsBindingObserver {
+  final NutritionController controller = NutritionController();
 
-  Future<void> _openScreen(Widget screen) async {
-    await Navigator.push<void>(
-      context,
-      MaterialPageRoute<void>(
-        builder: (context) => screen,
-      ),
-    );
+  Timer? _dayTimer;
 
-    if (mounted) {
-      setState(() {});
-    }
-  }
+  bool _initialLoading = true;
+  bool _refreshing = false;
+  bool _reloadPending = false;
 
-  String _unit(String nutrient) {
-    return nutrient == 'Calo' ? 'kcal' : 'g';
-  }
+  String? _loadError;
 
-  Widget _buildExceededWarning(
-    Map<String, double> exceeded,
-  ) {
-    final targets = store.dailyNutritionTargets;
+  DateTime _observedDate = DateUtils.dateOnly(DateTime.now());
 
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.only(bottom: 20),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.red.shade50,
-        border: Border.all(
-          color: Colors.red.shade300,
-        ),
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(
-                Icons.warning_amber_rounded,
-                color: Colors.red.shade700,
-                size: 28,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Đã vượt mục tiêu dinh dưỡng',
-                  style: TextStyle(
-                    color: Colors.red.shade800,
-                    fontSize: 17,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          const Text(
-            'Lượng dinh dưỡng ghi nhận hôm nay đã vượt '
-            'mục tiêu tham khảo của chế độ đang chọn:',
-          ),
-          const SizedBox(height: 8),
-          ...exceeded.entries.map((entry) {
-            final target = targets[entry.key]!;
+  @override
+  void initState() {
+    super.initState();
 
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 4),
-              child: Text(
-                '• ${entry.key}: '
-                '${formatNutritionValue(entry.value)} '
-                '/ ${formatNutritionValue(target)} '
-                '${_unit(entry.key)}',
-                style: TextStyle(
-                  color: Colors.red.shade800,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            );
-          }),
-        ],
-      ),
+    WidgetsBinding.instance.addObserver(this);
+    controller.addListener(_onChanged);
+
+    _load(force: true);
+
+    _dayTimer = Timer.periodic(
+      const Duration(minutes: 1),
+      (_) => _checkDayChange(),
     );
   }
 
   @override
-  Widget build(BuildContext context) {
-    final todayMeals = store.todayMeals;
-    final exceeded = store.exceededNutritionToday;
+  void dispose() {
+    _dayTimer?.cancel();
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Dinh dưỡng & Nước'),
-        centerTitle: true,
+    WidgetsBinding.instance.removeObserver(this);
+    controller.removeListener(_onChanged);
+
+    super.dispose();
+  }
+
+  void _onChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _load({bool force = false}) async {
+    if (!mounted) return;
+
+    if (_refreshing) {
+      if (force) _reloadPending = true;
+      return;
+    }
+
+    _refreshing = true;
+
+    try {
+      final userId = AuthService().currentUser?.id;
+
+      if (userId == null) {
+        throw StateError(
+          'Không tìm thấy tài khoản đăng nhập. Vui lòng đăng nhập lại.',
+        );
+      }
+
+      await controller.ensureLoaded(
+        force: force,
+        userId: userId,
+      );
+
+      if (!mounted) return;
+
+      setState(() {
+        _loadError = null;
+        _initialLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        _loadError = errorText(e);
+        _initialLoading = false;
+      });
+    } finally {
+      _refreshing = false;
+
+      if (_reloadPending && mounted) {
+        _reloadPending = false;
+        _load(force: true);
+      }
+    }
+  }
+
+  void _checkDayChange() {
+    final today = DateUtils.dateOnly(DateTime.now());
+
+    if (today.year == _observedDate.year &&
+        today.month == _observedDate.month &&
+        today.day == _observedDate.day) {
+      return;
+    }
+
+    _observedDate = today;
+    _load(force: true);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _observedDate = DateUtils.dateOnly(DateTime.now());
+      _load(force: true);
+    }
+  }
+
+  Future<void> _open(Widget screen) async {
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => screen,
       ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
+    );
+
+    if (!mounted) return;
+
+    await _load(force: true);
+  }
+
+  String _unit(String key) => key == 'Calo' ? 'kcal' : 'g';
+
+  Widget _nutritionTile(
+    String label,
+    String value,
+    IconData icon,
+  ) {
+    return Expanded(
+      child: Tv1GlassCard(
+        padding: const EdgeInsets.symmetric(
+          horizontal: 8,
+          vertical: 14,
+        ),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              'Dinh dưỡng hôm nay',
-              style: TextStyle(
-                fontSize: 24,
-                fontWeight: FontWeight.bold,
-              ),
+            Icon(
+              icon,
+              color: const Color(0xFF7DD3FC),
+            ),
+            const SizedBox(height: 7),
+            Text(
+              label,
+              style: const TextStyle(fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 4),
-            const Text(
-              'Tổng hợp các bữa ăn trong ngày',
-            ),
-            const SizedBox(height: 16),
-
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(20),
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.primaryContainer,
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Column(
-                children: [
-                  Text(
-                    '${formatNutritionValue(store.totalCaloriesToday)} kcal',
-                    style: const TextStyle(
-                      fontSize: 30,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'Tổng năng lượng hôm nay',
-                  ),
-                ],
-              ),
-            ),
-
-            const SizedBox(height: 16),
-
-            Row(
-              children: [
-                Expanded(
-                  child: _NutritionCard(
-                    title: 'Protein',
-                    value:
-                        '${formatNutritionValue(store.totalProteinToday)} g',
-                    icon: Icons.fitness_center,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: _NutritionCard(
-                    title: 'Carb',
-                    value:
-                        '${formatNutritionValue(store.totalCarbToday)} g',
-                    icon: Icons.grain,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: _NutritionCard(
-                    title: 'Fat',
-                    value:
-                        '${formatNutritionValue(store.totalFatToday)} g',
-                    icon: Icons.opacity,
-                  ),
-                ),
-              ],
-            ),
-
-            if (exceeded.isNotEmpty) ...[
-              const SizedBox(height: 20),
-              _buildExceededWarning(exceeded),
-            ],
-
-            const SizedBox(height: 8),
-
-            const Text(
-              'Các bữa ăn',
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            const SizedBox(height: 10),
-
-            if (todayMeals.isEmpty)
-              const Card(
-                child: Padding(
-                  padding: EdgeInsets.all(16),
-                  child: Text(
-                    'Bạn chưa ghi nhận bữa ăn nào hôm nay.',
-                  ),
-                ),
-              )
-            else
-              ...todayMeals.map(_buildMealCard),
-
-            const SizedBox(height: 24),
-
-            const Text(
-              'Chức năng',
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            const SizedBox(height: 10),
-
-            _ActionButton(
-              icon: Icons.add_circle_outline,
-              title: 'Thêm bữa ăn',
-              onTap: () => _openScreen(
-                const AddMealScreen(),
-              ),
-            ),
-
-            _ActionButton(
-              icon: Icons.camera_alt_outlined,
-              title: 'Nhận diện món ăn bằng ảnh',
-              onTap: () => _openScreen(
-                const FoodImageAnalysisScreen(),
-              ),
-            ),
-
-            _ActionButton(
-              icon: Icons.restaurant_menu,
-              title: 'Chế độ dinh dưỡng',
-              onTap: () => _openScreen(
-                const DietPlanScreen(),
-              ),
-            ),
-
-            _ActionButton(
-              icon: Icons.restaurant,
-              title: 'Danh sách món ăn',
-              onTap: () => _openScreen(
-                const FoodListScreen(),
-              ),
-            ),
-
-            _ActionButton(
-              icon: Icons.water_drop,
-              title: 'Theo dõi nước',
-              onTap: () => _openScreen(
-                const WaterScreen(),
-              ),
-            ),
-
-            _ActionButton(
-              icon: Icons.history,
-              title: 'Lịch sử nước',
-              onTap: () => _openScreen(
-                const WaterHistoryScreen(),
-              ),
+            Text(
+              value,
+              textAlign: TextAlign.center,
             ),
           ],
         ),
@@ -281,111 +181,271 @@ class _NutritionScreenState extends State<NutritionScreen> {
     );
   }
 
-  Widget _buildMealCard(Meal meal) {
-    final details = store.detailsForMeal(meal.id);
+  Widget _mealCard(Meal meal) {
+    final details = controller.detailsForMeal(meal.id);
 
     final foods = details.map((detail) {
-      final food = store.foodById(detail.foodId);
+      final food = controller.foodById(detail.foodId);
 
       if (food == null) {
         return 'Không tìm thấy món ăn';
-      }
-
-      if (food.portionGrams != null) {
-        return '${food.name} '
-            '(${formatNutritionValue(food.portionGrams!)} g)';
       }
 
       return '${food.name} × '
           '${formatNutritionValue(detail.quantity)}';
     }).join(', ');
 
-    return Card(
+    return Tv1GlassCard(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.symmetric(
+        horizontal: 14,
+        vertical: 8,
+      ),
       child: ListTile(
+        contentPadding: EdgeInsets.zero,
         leading: const CircleAvatar(
-          child: Icon(Icons.restaurant),
+          backgroundColor: Color(0x3345D6E8),
+          child: Icon(
+            Icons.restaurant,
+            color: Colors.white,
+          ),
         ),
         title: Text(
           meal.mealType,
-          style: const TextStyle(
-            fontWeight: FontWeight.bold,
-          ),
+          style: const TextStyle(fontWeight: FontWeight.bold),
         ),
-        subtitle: Text(foods),
+        subtitle: Text(
+          foods.isEmpty ? 'Chưa có món ăn' : foods,
+        ),
         trailing: Text(
-          '${formatNutritionValue(store.caloriesForMeal(meal))} kcal',
+          '${formatNutritionValue(controller.caloriesForMeal(meal))} kcal',
+          style: const TextStyle(fontWeight: FontWeight.w700),
         ),
       ),
     );
   }
-}
 
-class _NutritionCard extends StatelessWidget {
-  final String title;
-  final String value;
-  final IconData icon;
-
-  const _NutritionCard({
-    required this.title,
-    required this.value,
-    required this.icon,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceContainerLowest,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: Theme.of(context).colorScheme.outlineVariant,
-        ),
-      ),
-      child: Column(
-        children: [
-          Icon(icon, color: Theme.of(context).colorScheme.primary),
-          const SizedBox(height: 6),
-          Text(
-            title,
-            style: const TextStyle(
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(value),
-        ],
-      ),
-    );
-  }
-}
-
-class _ActionButton extends StatelessWidget {
-  final IconData icon;
-  final String title;
-  final VoidCallback onTap;
-
-  const _ActionButton({
-    required this.icon,
-    required this.title,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: double.infinity,
-      child: Padding(
-        padding: const EdgeInsets.only(bottom: 8),
+  Widget _action({
+    required IconData icon,
+    required String title,
+    required VoidCallback onTap,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 9),
+      child: SizedBox(
+        width: double.infinity,
         child: OutlinedButton.icon(
           onPressed: onTap,
           icon: Icon(icon),
           label: Padding(
-            padding: const EdgeInsets.symmetric(
-              vertical: 14,
-            ),
+            padding: const EdgeInsets.symmetric(vertical: 13),
             child: Text(title),
           ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_initialLoading) {
+      return const AuroraPage(
+        title: 'Dinh dưỡng & Nước',
+        body: Center(
+          child: CircularProgressIndicator(color: Colors.white),
+        ),
+      );
+    }
+
+    if (_loadError != null) {
+      return AuroraPage(
+        title: 'Dinh dưỡng & Nước',
+        body: AuroraErrorView(
+          message: _loadError!,
+          onRetry: () => _load(force: true),
+        ),
+      );
+    }
+
+    final exceeded = controller.exceededNutritionToday;
+
+    return AuroraPage(
+      title: 'Dinh dưỡng & Nước',
+      actions: [
+        IconButton(
+          tooltip: 'Làm mới',
+          onPressed: () => _load(force: true),
+          icon: const Icon(Icons.refresh),
+        ),
+      ],
+      body: RefreshIndicator(
+        onRefresh: () => _load(force: true),
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+          children: [
+            const Text(
+              'Dinh dưỡng hôm nay',
+              style: TextStyle(
+                fontSize: 24,
+                fontWeight: FontWeight.bold,
+                color: Colors.white,
+              ),
+            ),
+            const SizedBox(height: 5),
+            Text(
+              'Chế độ hiện tại: ${controller.selectedDietMode}',
+              style: const TextStyle(
+                color: Color(0xFFDCEBFF),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Tv1GlassCard(
+              child: Column(
+                children: [
+                  const Tv1LayeredBadge(
+                    icon: Icons.local_fire_department,
+                    size: 34,
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    '${formatNutritionValue(controller.totalCaloriesToday)} kcal',
+                    style: const TextStyle(
+                      fontSize: 30,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white,
+                    ),
+                  ),
+                  const Text(
+                    'Tổng năng lượng đã ghi nhận',
+                    style: TextStyle(color: Colors.white70),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                _nutritionTile(
+                  'Protein',
+                  '${formatNutritionValue(controller.totalProteinToday)} g',
+                  Icons.fitness_center,
+                ),
+                const SizedBox(width: 8),
+                _nutritionTile(
+                  'Carb',
+                  '${formatNutritionValue(controller.totalCarbToday)} g',
+                  Icons.grain,
+                ),
+                const SizedBox(width: 8),
+                _nutritionTile(
+                  'Fat',
+                  '${formatNutritionValue(controller.totalFatToday)} g',
+                  Icons.opacity,
+                ),
+              ],
+            ),
+            if (exceeded.isNotEmpty) ...[
+              const SizedBox(height: 14),
+              Tv1GlassCard(
+                surfaceColor: const Color(0x55B91C1C),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Row(
+                      children: [
+                        Icon(
+                          Icons.warning_amber_rounded,
+                          color: Color(0xFFFFD0D0),
+                        ),
+                        SizedBox(width: 8),
+                        Text(
+                          'Đã vượt mục tiêu tham khảo',
+                          style: TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    ...exceeded.entries.map((entry) {
+                      final target =
+                          controller.dailyNutritionTargets[entry.key]!;
+
+                      return Text(
+                        '${entry.key}: '
+                        '${formatNutritionValue(entry.value)} / '
+                        '${formatNutritionValue(target)} '
+                        '${_unit(entry.key)}',
+                      );
+                    }),
+                  ],
+                ),
+              ),
+            ],
+            if (controller.refreshWarning != null) ...[
+              const SizedBox(height: 12),
+              Tv1GlassCard(
+                surfaceColor: const Color(0x55B45309),
+                child: Text(controller.refreshWarning!),
+              ),
+            ],
+            const SizedBox(height: 22),
+            const Text(
+              'Các bữa ăn hôm nay',
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
+                color: Colors.white,
+              ),
+            ),
+            const SizedBox(height: 10),
+            if (controller.todayMeals.isEmpty)
+              const Tv1GlassCard(
+                child: Text(
+                  'Bạn chưa ghi nhận bữa ăn nào hôm nay.',
+                ),
+              )
+            else
+              ...controller.todayMeals.map(_mealCard),
+            const SizedBox(height: 22),
+            const Text(
+              'Chức năng',
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
+                color: Colors.white,
+              ),
+            ),
+            const SizedBox(height: 10),
+            _action(
+              icon: Icons.add_circle_outline,
+              title: 'Thêm bữa ăn',
+              onTap: () => _open(const AddMealScreen()),
+            ),
+            _action(
+              icon: Icons.camera_alt_outlined,
+              title: 'Nhận diện món ăn bằng ảnh',
+              onTap: () => _open(const FoodImageAnalysisScreen()),
+            ),
+            _action(
+              icon: Icons.restaurant_menu,
+              title: 'Chế độ dinh dưỡng',
+              onTap: () => _open(const DietPlanScreen()),
+            ),
+            _action(
+              icon: Icons.restaurant,
+              title: 'Danh sách món ăn',
+              onTap: () => _open(const FoodListScreen()),
+            ),
+            _action(
+              icon: Icons.history,
+              title: 'Nhật ký bữa ăn',
+              onTap: () => _open(const MealHistoryScreen()),
+            ),
+            _action(
+              icon: Icons.water_drop,
+              title: 'Theo dõi nước',
+              onTap: () => _open(const WaterScreen()),
+            ),
+          ],
         ),
       ),
     );

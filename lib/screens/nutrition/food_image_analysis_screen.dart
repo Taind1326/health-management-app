@@ -1,12 +1,17 @@
 import 'dart:convert';
-import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 
+import '../../controllers/nutrition_controller.dart';
 import '../../models/food.dart';
-import 'nutrition_store.dart';
+import '../../services/auth_service.dart';
+import '../../services/nutrition_ai_parser.dart';
+import '../../widgets/aurora_page.dart';
+import '../../widgets/tv1_glass_widgets.dart';
 
 class FoodImageAnalysisScreen extends StatefulWidget {
   const FoodImageAnalysisScreen({super.key});
@@ -18,18 +23,39 @@ class FoodImageAnalysisScreen extends StatefulWidget {
 
 class _FoodImageAnalysisScreenState
     extends State<FoodImageAnalysisScreen> {
-  static const String _apiBaseUrl = String.fromEnvironment(
-    'API_BASE_URL',
-    defaultValue: 'http://127.0.0.1:3000',
-  );
+  // Android Emulator: 10.0.2.2.
+  // Chrome: chạy với --dart-define=API_BASE_URL=http://127.0.0.1:3000.
+  static const String _configuredApiBaseUrl =
+      String.fromEnvironment('API_BASE_URL');
+
+  String get _apiBaseUrl {
+    if (_configuredApiBaseUrl.isNotEmpty) {
+      return _configuredApiBaseUrl;
+    }
+
+    // Chrome gọi Backend cùng máy qua loopback;
+    // Android Emulator dùng 10.0.2.2.
+    return kIsWeb
+        ? 'http://127.0.0.1:3000'
+        : 'http://10.0.2.2:3000';
+  }
+
+  final NutritionAiParser _aiParser = const NutritionAiParser();
 
   final ImagePicker _picker = ImagePicker();
-  final NutritionStore store = NutritionStore.instance;
+
+  final NutritionController controller = NutritionController();
 
   XFile? _image;
-  Map<String, dynamic>? _result;
+  Uint8List? _imageBytes;
+
+  List<Food> _recognizedFoods = [];
+
+  String _note = '';
+
   bool _loading = false;
   bool _saving = false;
+
   String? _error;
 
   String _selectedMealType = 'Bữa trưa';
@@ -38,9 +64,12 @@ class _FoodImageAnalysisScreenState
     'Bữa sáng',
     'Bữa trưa',
     'Bữa tối',
+    'Bữa phụ',
   ];
 
   Future<void> _pickImage(ImageSource source) async {
+    if (_loading || _saving) return;
+
     try {
       final image = await _picker.pickImage(
         source: source,
@@ -51,29 +80,41 @@ class _FoodImageAnalysisScreenState
 
       if (image == null || !mounted) return;
 
+      final bytes = await image.readAsBytes();
+
+      if (bytes.isEmpty) {
+        throw StateError('Ảnh được chọn không có dữ liệu.');
+      }
+
       setState(() {
         _image = image;
-        _result = null;
+        _imageBytes = bytes;
+        _recognizedFoods = [];
+        _note = '';
         _error = null;
       });
     } catch (e) {
       if (!mounted) return;
 
       setState(() {
-        _error = 'Không thể mở ảnh. Vui lòng thử lại.';
+        _error = 'Không thể mở ảnh: ${errorText(e)}';
       });
     }
   }
 
   Future<void> _analyzeImage() async {
+    final bytes = _imageBytes;
     final image = _image;
 
-    if (image == null || _loading || _saving) return;
+    if (bytes == null || image == null || _loading || _saving) {
+      return;
+    }
 
     setState(() {
       _loading = true;
       _error = null;
-      _result = null;
+      _recognizedFoods = [];
+      _note = '';
     });
 
     try {
@@ -83,55 +124,69 @@ class _FoodImageAnalysisScreenState
       );
 
       request.files.add(
-        await http.MultipartFile.fromPath(
+        http.MultipartFile.fromBytes(
           'image',
-          image.path,
+          bytes,
+          filename: image.name,
         ),
       );
 
-      final streamedResponse = await request.send().timeout(
+      final streamed = await request.send().timeout(
         const Duration(seconds: 120),
       );
 
-      final response = await http.Response.fromStream(
-        streamedResponse,
-      );
+      final response = await http.Response.fromStream(streamed);
 
       dynamic decoded;
 
       try {
         decoded = jsonDecode(response.body);
       } on FormatException {
-        throw Exception('Máy chủ trả về dữ liệu không hợp lệ.');
+        throw const FormatException(
+          'Máy chủ trả về JSON không hợp lệ.',
+        );
       }
 
-      if (response.statusCode < 200 ||
-          response.statusCode >= 300) {
+      if (response.statusCode < 200 || response.statusCode >= 300) {
         final message = decoded is Map
             ? decoded['error']?.toString()
             : null;
 
-        throw Exception(
-          message ?? 'Không thể phân tích ảnh.',
+        throw StateError(
+          message ?? 'Máy chủ không phân tích được ảnh.',
         );
       }
 
-      if (decoded is! Map<String, dynamic>) {
-        throw Exception('Dữ liệu trả về không hợp lệ.');
+      if (decoded is! Map) {
+        throw const FormatException(
+          'Kết quả AI phải là một đối tượng JSON.',
+        );
       }
+
+      final data = Map<String, dynamic>.from(decoded);
+
+      final userId = AuthService().currentUser?.id;
+
+      if (userId == null) {
+        throw StateError('Không tìm thấy tài khoản đăng nhập.');
+      }
+
+      final parsed = _aiParser.parseResponse(
+        data,
+        userId: userId,
+      );
 
       if (!mounted) return;
 
       setState(() {
-        _result = decoded;
+        _recognizedFoods = parsed.foods;
+        _note = parsed.note;
       });
     } catch (e) {
       if (!mounted) return;
 
       setState(() {
-        _error =
-            'Phân tích thất bại: '
-            '${e.toString().replaceFirst('Exception: ', '')}';
+        _error = 'Phân tích thất bại: ${errorText(e)}';
       });
     } finally {
       if (mounted) {
@@ -142,84 +197,51 @@ class _FoodImageAnalysisScreenState
     }
   }
 
-  List<Map<String, dynamic>> get _foods {
-    final raw = _result?['foods'];
+  Future<void> _saveToDiary() async {
+    if (_saving || _loading) return;
 
-    if (raw is! List) return [];
-
-    return raw
-        .whereType<Map>()
-        .map(
-          (item) => Map<String, dynamic>.from(item),
-        )
-        .toList();
-  }
-
-  double _number(
-    Map<String, dynamic> food,
-    String key,
-  ) {
-    final value = food[key];
-
-    if (value is num) {
-      return value.toDouble();
-    }
-
-    return double.tryParse(
-          value?.toString() ?? '',
-        ) ??
-        0;
-  }
-
-  String _format(num value) {
-    return value
-        .toStringAsFixed(1)
-        .replaceAll(RegExp(r'\.0$'), '');
-  }
-
-  void _saveToDiary() {
-    if (_saving) return;
-
-    if (_foods.isEmpty) {
+    if (_recognizedFoods.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Không có món ăn để lưu.'),
+          content: Text('Không có món ăn hợp lệ để lưu.'),
         ),
+      );
+      return;
+    }
+
+    final userId = AuthService().currentUser?.id;
+
+    if (userId == null) {
+      showErrorSnack(
+        context,
+        'Không tìm thấy tài khoản đăng nhập.',
       );
       return;
     }
 
     setState(() {
       _saving = true;
+      _error = null;
     });
 
     try {
-      final recognizedFoods = _foods.map((item) {
-        return Food(
-          id: 0,
-          userId: NutritionStore.currentUserId,
-          name: (item['name']?.toString() ?? '').trim(),
-          calories: _number(item, 'calories_kcal'),
-          protein: _number(item, 'protein_g'),
-          carb: _number(item, 'carbs_g'),
-          fat: _number(item, 'fat_g'),
-          portionGrams: _number(item, 'portion_grams') > 0
-              ? _number(item, 'portion_grams')
-              : null,
-        );
-      }).toList();
+      await controller.ensureLoaded(userId: userId);
 
-      store.addRecognizedMeal(
+      await controller.addRecognizedMeal(
         mealType: _selectedMealType,
-        recognizedFoods: recognizedFoods,
+        recognizedFoods: _recognizedFoods,
       );
 
       if (!mounted) return;
 
+      final warning = controller.refreshWarning;
+
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
+        SnackBar(
           content: Text(
-            'Đã lưu bữa ăn và cập nhật dinh dưỡng!',
+            warning == null
+                ? 'Đã lưu bữa ăn vào SQLite.'
+                : 'Đã lưu bữa ăn. $warning',
           ),
         ),
       );
@@ -229,322 +251,246 @@ class _FoodImageAnalysisScreenState
       if (!mounted) return;
 
       setState(() {
-        _saving = false;
+        _error = errorText(e);
       });
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Không thể lưu bữa ăn: $e',
-          ),
-        ),
+      showErrorSnack(
+        context,
+        'Không thể lưu bữa ăn: ${errorText(e)}',
       );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+        });
+      }
     }
+  }
+
+  String _format(double value) {
+    if (!value.isFinite) return 'Không hợp lệ';
+
+    if (value == value.roundToDouble()) {
+      return value.toInt().toString();
+    }
+
+    return value.toStringAsFixed(1);
+  }
+
+  Widget _nutritionRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(label),
+          Text(
+            value,
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Nhận diện món ăn'),
-        centerTitle: true,
-      ),
-      body: SingleChildScrollView(
+    return AuroraPage(
+      title: 'Nhận diện món ăn',
+      body: ListView(
         padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Container(
-              height: 240,
-              decoration: BoxDecoration(
-                color: Colors.grey.shade100,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(
-                  color: Colors.grey.shade300,
-                ),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: _image == null
+        children: [
+          Tv1GlassCard(
+            padding: EdgeInsets.zero,
+            child: SizedBox(
+              height: 230,
+              child: _imageBytes == null
                   ? const Column(
-                      mainAxisAlignment:
-                          MainAxisAlignment.center,
+                      mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         Icon(
                           Icons.fastfood,
-                          size: 64,
-                          color: Colors.green,
+                          size: 58,
+                          color: Color(0xFF7DD3FC),
                         ),
                         SizedBox(height: 12),
                         Text('Chụp hoặc chọn ảnh món ăn'),
                       ],
                     )
-                  : Image.file(
-                      File(_image!.path),
-                      fit: BoxFit.cover,
-                      errorBuilder: (
-                        context,
-                        error,
-                        stackTrace,
-                      ) {
-                        return const Center(
-                          child: Text(
-                            'Không hiển thị được ảnh',
-                          ),
-                        );
-                      },
+                  : ClipRRect(
+                      borderRadius: BorderRadius.circular(16),
+                      child: Image.memory(
+                        _imageBytes!,
+                        fit: BoxFit.cover,
+                        width: double.infinity,
+                      ),
                     ),
             ),
-
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _loading || _saving
+                      ? null
+                      : () => _pickImage(ImageSource.camera),
+                  icon: const Icon(Icons.camera_alt_outlined),
+                  label: const Text('Chụp ảnh'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _loading || _saving
+                      ? null
+                      : () => _pickImage(ImageSource.gallery),
+                  icon: const Icon(Icons.photo_library_outlined),
+                  label: const Text('Thư viện'),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          FilledButton.icon(
+            onPressed: _imageBytes == null || _loading || _saving
+                ? null
+                : _analyzeImage,
+            icon: _loading
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.auto_awesome),
+            label: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Text(
+                _loading
+                    ? 'Đang nhận diện...'
+                    : 'Phân tích dinh dưỡng',
+              ),
+            ),
+          ),
+          if (_error != null) ...[
             const SizedBox(height: 12),
-
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _loading || _saving
-                        ? null
-                        : () => _pickImage(
-                              ImageSource.camera,
-                            ),
-                    icon: const Icon(
-                      Icons.camera_alt_outlined,
-                    ),
-                    label: const Text('Chụp ảnh'),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: _loading || _saving
-                        ? null
-                        : () => _pickImage(
-                              ImageSource.gallery,
-                            ),
-                    icon: const Icon(
-                      Icons.photo_library_outlined,
-                    ),
-                    label: const Text('Thư viện'),
-                  ),
-                ),
-              ],
+            Tv1GlassCard(
+              surfaceColor: const Color(0x55B91C1C),
+              child: Text(_error!),
             ),
-
-            const SizedBox(height: 8),
-
-            ElevatedButton.icon(
-              onPressed: _image == null ||
-                      _loading ||
-                      _saving
+          ],
+          if (_note.isNotEmpty && _recognizedFoods.isEmpty) ...[
+            const SizedBox(height: 14),
+            Tv1GlassCard(
+              child: Text(_note),
+            ),
+          ],
+          if (_recognizedFoods.isNotEmpty) ...[
+            const SizedBox(height: 20),
+            const Text(
+              'Kết quả ước tính',
+              style: TextStyle(
+                fontSize: 21,
+                fontWeight: FontWeight.bold,
+                color: Colors.white,
+              ),
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'AI chỉ ước tính từ ảnh. Kiểm tra lại các giá trị trước khi lưu.',
+              style: TextStyle(color: Colors.white70),
+            ),
+            const SizedBox(height: 12),
+            ..._recognizedFoods.map(
+              (food) => Tv1GlassCard(
+                margin: const EdgeInsets.only(bottom: 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      food.name,
+                      style: const TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Khẩu phần: ${_format(food.portionGrams!)} g',
+                    ),
+                    const Divider(
+                      color: Colors.white30,
+                      height: 20,
+                    ),
+                    _nutritionRow(
+                      'Năng lượng',
+                      '${_format(food.calories)} kcal',
+                    ),
+                    _nutritionRow(
+                      'Protein',
+                      '${_format(food.protein)} g',
+                    ),
+                    _nutritionRow(
+                      'Carbohydrate',
+                      '${_format(food.carb)} g',
+                    ),
+                    _nutritionRow(
+                      'Chất béo',
+                      '${_format(food.fat)} g',
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (_note.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Tv1GlassCard(
+                child: Text(_note),
+              ),
+            ],
+            const SizedBox(height: 14),
+            DropdownButtonFormField<String>(
+              value: _selectedMealType,
+              decoration: Tv1GlassTheme.inputDecoration(
+                labelText: 'Lưu vào bữa ăn',
+              ),
+              dropdownColor: const Color(0xFF312E81),
+              items: _mealTypes.map((type) {
+                return DropdownMenuItem(
+                  value: type,
+                  child: Text(type),
+                );
+              }).toList(),
+              onChanged: _saving
                   ? null
-                  : _analyzeImage,
-              icon: _loading
+                  : (value) {
+                      if (value != null) {
+                        setState(() {
+                          _selectedMealType = value;
+                        });
+                      }
+                    },
+            ),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              onPressed: _saving ? null : _saveToDiary,
+              icon: _saving
                   ? const SizedBox(
                       width: 18,
                       height: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                      ),
+                      child: CircularProgressIndicator(strokeWidth: 2),
                     )
-                  : const Icon(Icons.auto_awesome),
+                  : const Icon(Icons.save_outlined),
               label: Padding(
-                padding: const EdgeInsets.symmetric(
-                  vertical: 13,
-                ),
+                padding: const EdgeInsets.symmetric(vertical: 12),
                 child: Text(
-                  _loading
-                      ? 'Đang nhận diện...'
-                      : 'Phân tích dinh dưỡng',
+                  _saving
+                      ? 'Đang lưu...'
+                      : 'Lưu vào nhật ký dinh dưỡng',
                 ),
               ),
             ),
-
-            if (_error != null) ...[
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.red.shade50,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  _error!,
-                  style: const TextStyle(
-                    color: Colors.red,
-                  ),
-                ),
-              ),
-            ],
-
-            if (_result != null) ...[
-              const SizedBox(height: 24),
-
-              const Text(
-                'Kết quả ước tính',
-                style: TextStyle(
-                  fontSize: 21,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-
-              const SizedBox(height: 6),
-
-              const Text(
-                'Thông tin dinh dưỡng chỉ mang tính ước tính. '
-                'Hãy kiểm tra kết quả trước khi lưu.',
-              ),
-
-              const SizedBox(height: 12),
-
-              if (_foods.isEmpty)
-                const Card(
-                  child: Padding(
-                    padding: EdgeInsets.all(16),
-                    child: Text(
-                      'Chưa nhận diện được món ăn rõ ràng.',
-                    ),
-                  ),
-                )
-              else
-                ..._foods.map((food) {
-                  return Card(
-                    margin: const EdgeInsets.only(
-                      bottom: 10,
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment:
-                            CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            food['name']?.toString() ??
-                                'Món ăn',
-                            style: const TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-
-                          const SizedBox(height: 6),
-
-                          Text(
-                            'Khẩu phần: '
-                            '${_format(_number(food, 'portion_grams'))} g',
-                          ),
-
-                          const Divider(height: 24),
-
-                          _nutritionRow(
-                            'Năng lượng',
-                            '${_format(_number(food, 'calories_kcal'))} kcal',
-                          ),
-
-                          _nutritionRow(
-                            'Protein',
-                            '${_format(_number(food, 'protein_g'))} g',
-                          ),
-
-                          _nutritionRow(
-                            'Carbohydrate',
-                            '${_format(_number(food, 'carbs_g'))} g',
-                          ),
-
-                          _nutritionRow(
-                            'Chất béo',
-                            '${_format(_number(food, 'fat_g'))} g',
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                }),
-
-              if ((_result?['note']?.toString() ?? '')
-                  .isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Text(_result!['note'].toString()),
-              ],
-
-              if (_foods.isNotEmpty) ...[
-                const SizedBox(height: 20),
-
-                DropdownButtonFormField<String>(
-                  initialValue: _selectedMealType,
-                  decoration: const InputDecoration(
-                    labelText: 'Lưu vào bữa ăn',
-                    border: OutlineInputBorder(),
-                  ),
-                  items: _mealTypes.map((type) {
-                    return DropdownMenuItem<String>(
-                      value: type,
-                      child: Text(type),
-                    );
-                  }).toList(),
-                  onChanged: _saving
-                      ? null
-                      : (value) {
-                          if (value != null) {
-                            setState(() {
-                              _selectedMealType = value;
-                            });
-                          }
-                        },
-                ),
-
-                const SizedBox(height: 12),
-
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton.icon(
-                    onPressed: _saving
-                        ? null
-                        : _saveToDiary,
-                    icon: _saving
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                            ),
-                          )
-                        : const Icon(Icons.save_outlined),
-                    label: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        vertical: 14,
-                      ),
-                      child: Text(
-                        _saving
-                            ? 'Đang lưu...'
-                            : 'Lưu vào nhật ký dinh dưỡng',
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ],
           ],
-        ),
-      ),
-    );
-  }
-
-  Widget _nutritionRow(
-    String label,
-    String value,
-  ) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        mainAxisAlignment:
-            MainAxisAlignment.spaceBetween,
-        children: [
-          Text(label),
-          Text(
-            value,
-            style: const TextStyle(
-              fontWeight: FontWeight.w600,
-            ),
-          ),
         ],
       ),
     );
