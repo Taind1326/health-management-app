@@ -107,7 +107,7 @@ class _ActivityHistoryScreenState extends State<ActivityHistoryScreen> {
                   });
                   _load();
                 })
-              : _buildContent(context),
+              : Builder(builder: _buildContent),
     );
   }
 

@@ -257,7 +257,7 @@ class _SleepScreenState extends State<SleepScreen> {
                           _load();
                         },
                 )
-              : _buildContent(context),
+              : Builder(builder: _buildContent),
     );
   }
 
