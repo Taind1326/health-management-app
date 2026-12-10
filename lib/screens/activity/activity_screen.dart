@@ -213,7 +213,7 @@ class _ActivityScreenState extends State<ActivityScreen> {
                   message: _error!,
                   onRetry: _activityRepo == null ? null : _retryLoad,
                 )
-              : _buildContent(context),
+              : Builder(builder: _buildContent),
     );
   }
 

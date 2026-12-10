@@ -107,7 +107,7 @@ class _SleepHistoryScreenState extends State<SleepHistoryScreen> {
                   });
                   _load();
                 })
-              : _buildContent(context),
+              : Builder(builder: _buildContent),
     );
   }
 
