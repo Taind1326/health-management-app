@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'real_heart_rate_measure_screen.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -28,6 +29,7 @@ class _HeartRateMeasureScreenState extends State<HeartRateMeasureScreen>
   bool _isMeasuring = false;
   bool _isCompleted = false;
   bool _isSaving = false;
+  bool _isRealResult = false;
 
   // Trạng thái phục vụ Fake Demo trực quan trên máy ảo Android Studio
   bool _showDemoPanel = true;
@@ -122,6 +124,7 @@ class _HeartRateMeasureScreenState extends State<HeartRateMeasureScreen>
     final base = _simulatedTargetBpm;
 
     setState(() {
+      _isRealResult = false;
       if (autoPlaceFinger) {
         _fingerPlaced = true;
       }
@@ -297,12 +300,15 @@ class _HeartRateMeasureScreenState extends State<HeartRateMeasureScreen>
 
     setState(() => _isSaving = true);
     try {
-      final flashNote =
-          _flashEnabled ? 'Bật đèn Flash LED' : 'Ánh sáng môi trường';
+      final measurementNote = _isRealResult
+          ? 'Đo thực tế bằng Camera + Flash PPG'
+          : 'Đo demo bằng cảm biến Flash PPG ($_selectedState - '
+              '${_flashEnabled ? 'Bật đèn Flash LED' : 'Ánh sáng môi trường'})';
+
       await HealthMetricController().addMetric(
         metricType: 'heart_rate',
         value: _finalBpm.toDouble(),
-        note: 'Đo bằng cảm biến Flash PPG ($_selectedState - $flashNote)',
+        note: measurementNote,
         recordedAt: DateTime.now(),
       );
       if (!mounted) return;
@@ -877,6 +883,44 @@ class _HeartRateMeasureScreenState extends State<HeartRateMeasureScreen>
     );
   }
 
+  Future<void> _openRealCameraMeasurement() async {
+    if (_isMeasuring || _isSaving) return;
+
+    final result = await Navigator.push<RealHeartRateResult>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => const RealHeartRateMeasureScreen(),
+      ),
+    );
+
+    if (!mounted || result == null) return;
+
+    setState(() {
+      _isRealResult = true;
+      _isMeasuring = false;
+      _isCompleted = true;
+      _fingerPlaced = false;
+      _finalBpm = result.bpm;
+      _currentBpm = result.bpm;
+      _progress = 1.0;
+      _elapsedMs = _totalMeasureMs;
+      _signalQuality = result.signalQuality;
+      _redChannelValue = result.averageBrightness;
+      _hrvMs = result.hrvMs;
+      _instantPulseIntensity = 0.25;
+
+      for (int i = 0; i < _wavePoints.length; i++) {
+        final sourceIndex =
+            (i * (result.waveform.length - 1) / (_wavePoints.length - 1))
+                .round();
+        _wavePoints[i] = result.waveform[sourceIndex];
+      }
+    });
+
+    _pulseController.stop();
+    _pulseController.reset();
+  }
+
   @override
   Widget build(BuildContext context) {
     final displayBpm = _isCompleted
@@ -886,6 +930,16 @@ class _HeartRateMeasureScreenState extends State<HeartRateMeasureScreen>
     return AuroraPage(
       title: 'Đo nhịp tim bằng đèn Flash',
       actions: [
+        IconButton(
+          tooltip: 'Đo nhịp tim thực tế bằng Camera + Flash',
+          onPressed: (_isMeasuring || _isSaving)
+              ? null
+              : _openRealCameraMeasurement,
+          icon: const Icon(
+            Icons.camera_alt_outlined,
+            color: Color(0xFF6EE7B7),
+          ),
+        ),
         IconButton(
           tooltip: 'Bảng giả lập Android Studio',
           onPressed: () => setState(() => _showDemoPanel = !_showDemoPanel),
