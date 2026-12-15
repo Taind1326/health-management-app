@@ -16,15 +16,15 @@ class AddMealScreen extends StatefulWidget {
 }
 
 class _AddMealScreenState extends State<AddMealScreen> {
-  static const double _maxQuantity =
-      NutritionController.maxMealQuantity;
+  static const double _maxQuantity = NutritionController.maxMealQuantity;
 
   final NutritionController controller = NutritionController();
 
   final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
 
-  final TextEditingController _quantityController =
-      TextEditingController(text: '1');
+  final TextEditingController _quantityController = TextEditingController(
+    text: '1',
+  );
 
   final List<String> _mealTypes = [
     'Bữa sáng',
@@ -93,9 +93,7 @@ class _AddMealScreenState extends State<AddMealScreen> {
       final userId = AuthService().currentUser?.id;
 
       if (userId == null) {
-        throw StateError(
-          'Không tìm thấy tài khoản đăng nhập.',
-        );
+        throw StateError('Không tìm thấy tài khoản đăng nhập.');
       }
 
       await controller.ensureLoaded(userId: userId);
@@ -120,9 +118,7 @@ class _AddMealScreenState extends State<AddMealScreen> {
   Future<void> _addFoodManually() async {
     final result = await Navigator.push<Food>(
       context,
-      MaterialPageRoute<Food>(
-        builder: (_) => const AddFoodScreen(),
-      ),
+      MaterialPageRoute<Food>(builder: (_) => const AddFoodScreen()),
     );
 
     if (!mounted || result == null) return;
@@ -164,7 +160,7 @@ class _AddMealScreenState extends State<AddMealScreen> {
         SnackBar(
           content: Text(
             warning == null
-                ? 'Đã lưu bữa ăn vào SQLite.'
+                ? 'Đã lưu bữa ăn thành công!'
                 : 'Đã lưu bữa ăn. $warning',
           ),
         ),
@@ -201,15 +197,10 @@ class _AddMealScreenState extends State<AddMealScreen> {
     return DropdownButtonFormField<int>(
       value: _selectedFoodId,
       isExpanded: true,
-      decoration: Tv1GlassTheme.inputDecoration(
-        labelText: 'Món ăn',
-      ),
+      decoration: Tv1GlassTheme.inputDecoration(labelText: 'Món ăn'),
       dropdownColor: const Color(0xFF312E81),
       items: _foods.map((food) {
-        return DropdownMenuItem<int>(
-          value: food.id,
-          child: Text(food.name),
-        );
+        return DropdownMenuItem<int>(value: food.id, child: Text(food.name));
       }).toList(),
       onChanged: _saving
           ? null
@@ -226,16 +217,15 @@ class _AddMealScreenState extends State<AddMealScreen> {
     if (_loading) {
       return const AuroraPage(
         title: 'Thêm bữa ăn',
-        body: Center(
-          child: CircularProgressIndicator(color: Colors.white),
-        ),
+        body: Center(child: CircularProgressIndicator(color: Colors.white)),
       );
     }
 
     final food = _selectedFood;
     final quantity = _quantity;
 
-    final previewIsValid = food != null &&
+    final previewIsValid =
+        food != null &&
         quantity > 0 &&
         (food.calories * quantity).isFinite &&
         (food.protein * quantity).isFinite &&
@@ -260,10 +250,7 @@ class _AddMealScreenState extends State<AddMealScreen> {
                     ),
                     dropdownColor: const Color(0xFF312E81),
                     items: _mealTypes.map((type) {
-                      return DropdownMenuItem(
-                        value: type,
-                        child: Text(type),
-                      );
+                      return DropdownMenuItem(value: type, child: Text(type));
                     }).toList(),
                     onChanged: _saving
                         ? null
@@ -302,9 +289,7 @@ class _AddMealScreenState extends State<AddMealScreen> {
                         (value ?? '').trim().replaceAll(',', '.'),
                       );
 
-                      if (number == null ||
-                          !number.isFinite ||
-                          number <= 0) {
+                      if (number == null || !number.isFinite || number <= 0) {
                         return 'Nhập số khẩu phần hữu hạn lớn hơn 0.';
                       }
 
@@ -335,9 +320,7 @@ class _AddMealScreenState extends State<AddMealScreen> {
                     if (!previewIsValid)
                       const Text(
                         'Không thể tính xem trước với khẩu phần hiện tại.',
-                        style: TextStyle(
-                          color: Color(0xFFFFB4B4),
-                        ),
+                        style: TextStyle(color: Color(0xFFFFB4B4)),
                       )
                     else ...[
                       Text(
@@ -377,9 +360,7 @@ class _AddMealScreenState extends State<AddMealScreen> {
                   : const Icon(Icons.save),
               label: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 12),
-                child: Text(
-                  _saving ? 'Đang lưu...' : 'Lưu bữa ăn',
-                ),
+                child: Text(_saving ? 'Đang lưu...' : 'Lưu bữa ăn'),
               ),
             ),
           ],
