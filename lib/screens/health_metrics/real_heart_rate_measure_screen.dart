@@ -24,6 +24,64 @@ class RealHeartRateResult {
   });
 }
 
+/// Peak intervals remain in acquisition order for RMSSD.
+class CameraBeatTracker {
+  final List<int> _intervals = [];
+  int? _lastPeakMs;
+  List<int> get intervals => List<int>.unmodifiable(_intervals);
+
+  void reset() {
+    _intervals.clear();
+    _lastPeakMs = null;
+  }
+
+  bool isFresh(int nowMs) => _lastPeakMs != null &&
+      nowMs >= _lastPeakMs! && nowMs - _lastPeakMs! <= 1500;
+
+  bool registerPeak(int nowMs) {
+    final previous = _lastPeakMs;
+    if (previous == null) {
+      _lastPeakMs = nowMs;
+      return false;
+    }
+    final interval = nowMs - previous;
+    // Ignore duplicate peaks without moving the anchor.
+    if (interval < 350) return false;
+    // Re-anchor after a gap: otherwise all later peaks stay too far away.
+    if (interval > 1500) {
+      reset();
+      _lastPeakMs = nowMs;
+      return false;
+    }
+    if (_intervals.length >= 2) {
+      final sorted = List<int>.from(_intervals)..sort();
+      final median = sorted[sorted.length ~/ 2];
+      if ((interval - median).abs() / median > 0.30) {
+        // Break the segment rather than bridging over a rejected interval.
+        reset();
+        _lastPeakMs = nowMs;
+        return false;
+      }
+    }
+    _lastPeakMs = nowMs;
+    _intervals.add(interval);
+    if (_intervals.length > 12) _intervals.removeAt(0);
+    return true;
+  }
+
+  static double rmssd(List<int> chronologicalIntervals) {
+    if (chronologicalIntervals.length < 2) {
+      throw ArgumentError('At least two intervals are required.');
+    }
+    double sum = 0;
+    for (int i = 1; i < chronologicalIntervals.length; i++) {
+      final difference = chronologicalIntervals[i] - chronologicalIntervals[i - 1];
+      sum += difference * difference;
+    }
+    return math.sqrt(sum / (chronologicalIntervals.length - 1));
+  }
+}
+
 class RealHeartRateMeasureScreen extends StatefulWidget {
   const RealHeartRateMeasureScreen({super.key});
 
@@ -53,10 +111,11 @@ class _RealHeartRateMeasureScreenState
 
   final List<double> _brightnessSamples = [];
   final List<double> _filteredSamples = [];
-  final List<int> _beatIntervals = [];
+  final CameraBeatTracker _beats = CameraBeatTracker();
+  final Stopwatch _signalClock = Stopwatch();
+  List<int> get _beatIntervals => _beats.intervals;
   final List<double> _recentSignal = [];
 
-  DateTime? _lastPeakAt;
   DateTime? _lastUiUpdate;
 
   bool get _cameraReady =>
@@ -83,6 +142,7 @@ class _RealHeartRateMeasureScreenState
     });
 
     _resetSignal();
+    _signalClock..reset()..start();
 
     try {
       final cameras = await availableCameras();
@@ -185,7 +245,8 @@ class _RealHeartRateMeasureScreenState
     if (brightness < 18 || brightness > 245) {
       _fingerSignalAvailable = false;
       _signalQuality = 0;
-      _recentSignal.clear();
+      _resetSignal();
+      _currentBpm = null;
       _updateUiThrottled();
       return;
     }
@@ -274,36 +335,14 @@ class _RealHeartRateMeasureScreenState
   }
 
   void _registerPeak() {
-    final now = DateTime.now();
-    final previousPeak = _lastPeakAt;
-    if (previousPeak == null) {
-      _lastPeakAt = now;
+    if (!_beats.registerPeak(_signalClock.elapsedMilliseconds)) {
+      if (_beatIntervals.isEmpty) _currentBpm = null;
       return;
     }
-
-    final interval = now.difference(previousPeak).inMilliseconds;
-    // Khoảng hợp lý tương ứng khoảng 40–180 BPM.
-    if (interval < 350 || interval > 1500) return;
-
-    // Từ nhịp thứ ba, loại khoảng cách lệch quá xa trung vị hiện tại.
-    if (_beatIntervals.length >= 2) {
-      final sorted = List<int>.from(_beatIntervals)..sort();
-      final median = sorted[sorted.length ~/ 2].toDouble();
-      if ((interval - median).abs() / median > 0.30) return;
-    }
-
-    _lastPeakAt = now;
-    _beatIntervals.add(interval);
-    if (_beatIntervals.length > 12) {
-      _beatIntervals.removeAt(0);
-    }
-
     final accepted = List<int>.from(_beatIntervals)..sort();
     final medianInterval = accepted[accepted.length ~/ 2];
     final bpm = (60000 / medianInterval).round();
-    if (bpm >= 40 && bpm <= 180) {
-      _currentBpm = bpm;
-    }
+    if (bpm >= 40 && bpm <= 180) _currentBpm = bpm;
   }
 
   void _updateUiThrottled() {
@@ -334,10 +373,13 @@ class _RealHeartRateMeasureScreenState
     if (!_measuring) return;
 
     _timer?.cancel();
+    _measuring = false; // Freeze samples before any asynchronous cleanup.
 
-    final intervals = List<int>.from(_beatIntervals)..sort();
+    final chronologicalIntervals = List<int>.from(_beatIntervals);
+    final intervals = List<int>.from(chronologicalIntervals)..sort();
 
-    if (intervals.length < 5 || _signalQuality < 20) {
+    if (intervals.length < 5 || _signalQuality < 20 ||
+        !_fingerSignalAvailable || !_beats.isFresh(_signalClock.elapsedMilliseconds)) {
       await _turnOffAndDisposeCamera();
 
       if (!mounted) return;
@@ -377,14 +419,7 @@ class _RealHeartRateMeasureScreenState
 
     // RMSSD ước tính từ các khoảng nhịp liên tiếp; với camera điện thoại
     // chỉ nên xem là chỉ số tham khảo, không phải HRV y khoa.
-    double successiveDifferenceSquares = 0;
-    for (int i = 1; i < intervals.length; i++) {
-      final difference = intervals[i] - intervals[i - 1];
-      successiveDifferenceSquares += difference * difference;
-    }
-    final hrv = math.sqrt(
-      successiveDifferenceSquares / (intervals.length - 1),
-    ).round().clamp(0, 200).toInt();
+    final hrv = CameraBeatTracker.rmssd(chronologicalIntervals).round();
 
     final waveform = _buildNormalizedWaveform();
 
@@ -427,6 +462,7 @@ class _RealHeartRateMeasureScreenState
   }
 
   Future<void> _cancelMeasurement() async {
+    _measuring = false;
     _timer?.cancel();
     await _turnOffAndDisposeCamera();
 
@@ -446,6 +482,7 @@ class _RealHeartRateMeasureScreenState
   Future<void> _turnOffAndDisposeCamera() async {
     final controller = _camera;
     _camera = null;
+    _signalClock.stop();
 
     if (controller == null) return;
 
@@ -467,9 +504,8 @@ class _RealHeartRateMeasureScreenState
   void _resetSignal() {
     _brightnessSamples.clear();
     _filteredSamples.clear();
-    _beatIntervals.clear();
+    _beats.reset();
     _recentSignal.clear();
-    _lastPeakAt = null;
     _lastUiUpdate = null;
   }
 
