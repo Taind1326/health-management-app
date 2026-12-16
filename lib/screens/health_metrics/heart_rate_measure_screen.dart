@@ -9,12 +9,26 @@ import '../../controllers/health_metric_controller.dart';
 import '../../widgets/aurora_page.dart';
 import '../../widgets/tv1_glass_widgets.dart';
 
+/// Keeps provenance when returning a measurement to the input form.
+class HeartRateMeasurement {
+  final int bpm;
+  final bool isCamera;
+  final DateTime recordedAt;
+  const HeartRateMeasurement({required this.bpm, required this.isCamera,
+    required this.recordedAt});
+  String get sourceLabel => isCamera
+      ? 'Camera + Flash PPG' : 'Mô phỏng (dữ liệu giả lập)';
+  String get sourceNote => isCamera
+      ? '[CAMERA] Ước tính từ Camera + Flash PPG'
+      : '[DEMO] Dữ liệu mô phỏng, không phải nhịp tim đo từ cơ thể';
+}
+
 /// Màn hình Đo nhịp tim bằng đèn Flash & Cảm biến quang học PPG (Photoplethysmography).
 /// Tích hợp bộ mô phỏng Cụm Camera + Đèn Flash LED + Ngón tay ảo trực quan để dễ dàng
 /// trình diễn (Fake Demo) đầy đủ nguyên lý quang học ngay trên máy ảo Android Studio.
 class HeartRateMeasureScreen extends StatefulWidget {
   /// Nếu `returnValueOnly = true` (mở từ màn hình Thêm chỉ số), màn hình sẽ trả về số BPM
-  /// cho form thay vì tự lưu mới. Ngược lại sẽ lưu trực tiếp vào SQLite qua Controller.
+  /// kèm nguồn và thời gian cho form thay vì tự lưu mới. Ngược lại sẽ lưu trực tiếp vào SQLite qua Controller.
   final bool returnValueOnly;
 
   const HeartRateMeasureScreen({super.key, this.returnValueOnly = false});
@@ -30,6 +44,7 @@ class _HeartRateMeasureScreenState extends State<HeartRateMeasureScreen>
   bool _isCompleted = false;
   bool _isSaving = false;
   bool _isRealResult = false;
+  DateTime? _resultRecordedAt;
 
   // Trạng thái phục vụ Fake Demo trực quan trên máy ảo Android Studio
   bool _showDemoPanel = true;
@@ -125,6 +140,7 @@ class _HeartRateMeasureScreenState extends State<HeartRateMeasureScreen>
 
     setState(() {
       _isRealResult = false;
+      _resultRecordedAt = null;
       if (autoPlaceFinger) {
         _fingerPlaced = true;
       }
@@ -274,6 +290,7 @@ class _HeartRateMeasureScreenState extends State<HeartRateMeasureScreen>
       _isMeasuring = false;
       _isCompleted = true;
       _finalBpm = _currentBpm > 0 ? _currentBpm : _simulatedTargetBpm;
+      _resultRecordedAt = DateTime.now();
       _instantPulseIntensity = 0.25;
     });
   }
@@ -293,28 +310,29 @@ class _HeartRateMeasureScreenState extends State<HeartRateMeasureScreen>
   Future<void> _saveMeasuredResult() async {
     if (_finalBpm <= 0 || _isSaving) return;
 
+    final measurement = HeartRateMeasurement(
+      bpm: _finalBpm, isCamera: _isRealResult,
+      recordedAt: _resultRecordedAt ?? DateTime.now(),
+    );
     if (widget.returnValueOnly) {
-      Navigator.pop(context, _finalBpm);
+      Navigator.pop(context, measurement);
       return;
     }
 
     setState(() => _isSaving = true);
     try {
-      final measurementNote = _isRealResult
-          ? 'Đo thực tế bằng Camera + Flash PPG'
-          : 'Đo demo bằng cảm biến Flash PPG ($_selectedState - '
-              '${_flashEnabled ? 'Bật đèn Flash LED' : 'Ánh sáng môi trường'})';
+      final measurementNote = measurement.sourceNote;
 
       await HealthMetricController().addMetric(
         metricType: 'heart_rate',
         value: _finalBpm.toDouble(),
         note: measurementNote,
-        recordedAt: DateTime.now(),
+        recordedAt: measurement.recordedAt,
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Đã lưu nhịp tim $_finalBpm bpm thành công!'),
+          content: Text('Đã lưu ${measurement.sourceLabel}: $_finalBpm bpm'),
           backgroundColor: const Color(0xFF059669),
         ),
       );
@@ -897,6 +915,7 @@ class _HeartRateMeasureScreenState extends State<HeartRateMeasureScreen>
 
     setState(() {
       _isRealResult = true;
+      _resultRecordedAt = DateTime.now();
       _isMeasuring = false;
       _isCompleted = true;
       _fingerPlaced = false;
@@ -928,7 +947,7 @@ class _HeartRateMeasureScreenState extends State<HeartRateMeasureScreen>
         : (_isMeasuring && _fingerPlaced ? _currentBpm : 0);
 
     return AuroraPage(
-      title: 'Đo nhịp tim bằng đèn Flash',
+      title: 'Nhịp tim: Camera / Mô phỏng',
       actions: [
         IconButton(
           tooltip: 'Đo nhịp tim thực tế bằng Camera + Flash',
@@ -950,7 +969,7 @@ class _HeartRateMeasureScreenState extends State<HeartRateMeasureScreen>
         ),
         IconButton(
           tooltip: _flashEnabled ? 'Tắt đèn Flash' : 'Bật đèn Flash',
-          onPressed: () {
+          onPressed: _isRealResult ? null : () {
             setState(() {
               _flashEnabled = !_flashEnabled;
               _signalQuality = _computeSignalQuality();
@@ -969,22 +988,32 @@ class _HeartRateMeasureScreenState extends State<HeartRateMeasureScreen>
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             // 1. Cụm Camera sau + Đèn Flash LED + Cảm biến ngón tay trực quan
-            _buildCameraAndFlashModule(),
+            Tv1GlassCard(
+              padding: const EdgeInsets.all(14),
+              child: Text(
+                _isRealResult
+                    ? 'NGUỒN: CAMERA + FLASH PPG — kết quả ước tính từ điện thoại.'
+                    : 'CHẾ ĐỘ MÔ PHỎNG — BPM, HRV và sóng bên dưới là dữ liệu giả lập.',
+                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+              ),
+            ),
+            const SizedBox(height: 12),
+            if (!_isRealResult) _buildCameraAndFlashModule(),
             const SizedBox(height: 14),
 
             // 2. Bảng điều khiển Fake Demo cho Android Studio Emulator
-            _buildEmulatorDemoControlPanel(),
+            if (!_isRealResult) _buildEmulatorDemoControlPanel(),
             const SizedBox(height: 18),
 
             // 3. Vòng cảm biến quang học & Nhịp đập trái tim
             Center(
               child: GestureDetector(
-                onTap: _holdToScanMode
+                onTap: _isRealResult || _holdToScanMode
                     ? null
                     : (_isMeasuring
                         ? _toggleVirtualFinger
                         : () => _startMeasurement(autoPlaceFinger: true)),
-                onTapDown: _holdToScanMode
+                onTapDown: !_isRealResult && _holdToScanMode
                     ? (_) {
                         if (!_isMeasuring) {
                           _startMeasurement(autoPlaceFinger: true);
@@ -996,7 +1025,7 @@ class _HeartRateMeasureScreenState extends State<HeartRateMeasureScreen>
                         }
                       }
                     : null,
-                onTapUp: _holdToScanMode
+                onTapUp: !_isRealResult && _holdToScanMode
                     ? (_) {
                         if (_isMeasuring) {
                           setState(() {
@@ -1006,7 +1035,7 @@ class _HeartRateMeasureScreenState extends State<HeartRateMeasureScreen>
                         }
                       }
                     : null,
-                onTapCancel: _holdToScanMode
+                onTapCancel: !_isRealResult && _holdToScanMode
                     ? () {
                         if (_isMeasuring) {
                           setState(() {
@@ -1143,7 +1172,7 @@ class _HeartRateMeasureScreenState extends State<HeartRateMeasureScreen>
                         ],
                       ),
                       Text(
-                        'Tín hiệu: $_signalQuality% • HRV: $_hrvMs ms',
+                        '${_isRealResult ? 'Camera' : 'Giả lập'}: $_signalQuality% • HRV ${_isRealResult ? 'ước tính' : 'giả lập'}: $_hrvMs ms',
                         style: TextStyle(
                           color: _signalQuality >= 75
                               ? const Color(0xFF6EE7B7)
@@ -1172,7 +1201,9 @@ class _HeartRateMeasureScreenState extends State<HeartRateMeasureScreen>
                         points: _wavePoints,
                         isActive:
                             (_isMeasuring && _fingerPlaced) || _isCompleted,
-                        isLowSignal: !_flashEnabled || _simulateMotionNoise,
+                        isLowSignal: _isRealResult
+                            ? _signalQuality < 20
+                            : !_flashEnabled || _simulateMotionNoise,
                       ),
                     ),
                   ),
@@ -1221,7 +1252,7 @@ class _HeartRateMeasureScreenState extends State<HeartRateMeasureScreen>
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Đánh giá: ${_getHeartStatus(_finalBpm)} ($_finalBpm bpm)',
+                            '${_isRealResult ? 'Kết quả camera' : 'Kết quả mô phỏng'}: $_finalBpm bpm',
                             style: TextStyle(
                               color: _getStatusColor(_finalBpm),
                               fontWeight: FontWeight.bold,
@@ -1230,9 +1261,9 @@ class _HeartRateMeasureScreenState extends State<HeartRateMeasureScreen>
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            _finalBpm >= 60 && _finalBpm <= 100
-                                ? 'Nhịp tim của bạn nằm trong ngưỡng lý tưởng (60 – 100 bpm).'
-                                : 'Nhịp tim nằm ngoài ngưỡng lúc nghỉ thông thường (60 – 100 bpm).',
+                            _isRealResult
+                                ? 'Ước tính từ camera, không phải kết luận chẩn đoán.'
+                                : 'Dữ liệu giả lập để minh họa, không đánh giá sức khỏe.',
                             style: const TextStyle(
                               color: Colors.white70,
                               fontSize: 12,
@@ -1258,7 +1289,7 @@ class _HeartRateMeasureScreenState extends State<HeartRateMeasureScreen>
                         ),
                       ),
                       icon: const Icon(Icons.refresh),
-                      label: const Text('Đo lại'),
+                      label: const Text('Chạy lại mô phỏng'),
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -1274,8 +1305,8 @@ class _HeartRateMeasureScreenState extends State<HeartRateMeasureScreen>
                       icon: const Icon(Icons.check_circle_outline),
                       label: Text(
                         widget.returnValueOnly
-                            ? 'Dùng kết quả ($_finalBpm bpm)'
-                            : 'Lưu chỉ số ($_finalBpm bpm)',
+                            ? 'Dùng ${_isRealResult ? 'camera' : 'mô phỏng'} ($_finalBpm bpm)'
+                            : 'Lưu ${_isRealResult ? 'camera' : 'mô phỏng'} ($_finalBpm bpm)',
                       ),
                     ),
                   ),

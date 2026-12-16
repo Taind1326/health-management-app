@@ -32,6 +32,7 @@ class _AddMetricScreenState extends State<AddMetricScreen> {
   late String _selectedType;
   late DateTime _selectedDate;
   bool _isSubmitting = false;
+  HeartRateMeasurement? _measurement;
 
   static const Map<String, String> _metricTypeLabels = {
     'blood_pressure': 'Huyết áp',
@@ -135,23 +136,22 @@ class _AddMetricScreenState extends State<AddMetricScreen> {
   }
 
   Future<void> _openFlashHeartRateScanner() async {
-    final measuredBpm = await Navigator.push<num>(
+    final measurement = await Navigator.push<HeartRateMeasurement>(
       context,
       MaterialPageRoute(
         builder: (_) => const HeartRateMeasureScreen(returnValueOnly: true),
       ),
     );
-    if (measuredBpm != null && mounted) {
-      final bpmInt = measuredBpm.round();
+    if (measurement != null && mounted) {
+      final bpmInt = measurement.bpm;
       setState(() {
+        _measurement = measurement;
+        _selectedDate = measurement.recordedAt;
         _valueController.text = bpmInt.toString();
-        if (_noteController.text.trim().isEmpty) {
-          _noteController.text = 'Đo bằng cảm biến đèn Flash PPG';
-        }
       });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Đã điền kết quả đo Flash PPG: $bpmInt bpm'),
+          content: Text('Đã điền ${measurement.sourceLabel}: $bpmInt bpm'),
           backgroundColor: const Color(0xFF059669),
         ),
       );
@@ -286,6 +286,18 @@ class _AddMetricScreenState extends State<AddMetricScreen> {
       primaryValue = HealthMetricController.parseNumber(_valueController.text)!;
     }
 
+    final measurement = _measurement;
+    final userNote = _noteController.text.trim();
+    String? savedNote = userNote.isEmpty ? null : userNote;
+    if (measurement != null && _selectedType == 'heart_rate') {
+      final unchanged = primaryValue == measurement.bpm &&
+          _selectedDate.isAtSameMomentAs(measurement.recordedAt);
+      final source = unchanged ? measurement.sourceNote
+          : '[MANUAL] Đã chỉnh sửa giá trị hoặc thời gian sau khi nhận '
+              '${measurement.sourceLabel}';
+      savedNote = userNote.isEmpty ? source : '$source | $userNote';
+    }
+
     setState(() => _isSubmitting = true);
 
     try {
@@ -296,9 +308,7 @@ class _AddMetricScreenState extends State<AddMetricScreen> {
           metricType: _selectedType,
           value: primaryValue,
           value2: _selectedType == 'blood_pressure' ? secondaryValue : null,
-          note: _noteController.text.trim().isEmpty
-              ? null
-              : _noteController.text.trim(),
+          note: savedNote,
           recordedAt: _selectedDate,
         );
       } else {
@@ -306,9 +316,7 @@ class _AddMetricScreenState extends State<AddMetricScreen> {
           metricType: _selectedType,
           value: primaryValue,
           value2: secondaryValue,
-          note: _noteController.text.trim().isEmpty
-              ? null
-              : _noteController.text.trim(),
+          note: savedNote,
           recordedAt: _selectedDate,
         );
       }

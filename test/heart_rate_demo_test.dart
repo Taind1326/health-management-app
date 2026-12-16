@@ -19,7 +19,7 @@ void main() {
       );
       await tester.pump();
 
-      expect(find.text('Đo nhịp tim bằng đèn Flash'), findsOneWidget);
+      expect(find.text('Nhịp tim: Camera / Mô phỏng'), findsOneWidget);
       expect(find.text('Mô phỏng Cụm Camera Sau & Đèn Flash PPG'), findsOneWidget);
       expect(find.text('○ CHƯA ĐẶT TAY'), findsOneWidget);
       expect(find.text('Bảng giả lập cảm biến (Android Emulator)'), findsOneWidget);
@@ -52,8 +52,8 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(seconds: 8));
 
-      expect(find.textContaining('Đánh giá:'), findsOneWidget);
-      expect(find.text('Đo lại'), findsOneWidget);
+      expect(find.textContaining('Kết quả mô phỏng:'), findsOneWidget);
+      expect(find.text('Chạy lại mô phỏng'), findsOneWidget);
     },
   );
 
@@ -83,14 +83,14 @@ void main() {
       await tester.tap(startBtn);
       await tester.pump(const Duration(seconds: 9));
 
-      final useResultBtn = find.textContaining('Dùng kết quả');
+      final useResultBtn = find.textContaining('Dùng mô phỏng');
       expect(useResultBtn, findsOneWidget);
       await tester.ensureVisible(useResultBtn);
       await tester.tap(useResultBtn);
       await tester.pumpAndSettle();
 
       // Đã quay lại AddMetricScreen và điền ghi chú PPG
-      expect(find.text('Đo bằng cảm biến đèn Flash PPG'), findsOneWidget);
+      expect(find.textContaining('Đã điền Mô phỏng (dữ liệu giả lập):'), findsOneWidget);
     },
   );
 }
