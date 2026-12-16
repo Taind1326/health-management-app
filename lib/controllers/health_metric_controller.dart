@@ -266,8 +266,8 @@ class HealthMetricController extends ChangeNotifier {
 
     try {
       final saved = await _repository.insertMetric(metric);
-      await _syncProfileIfApplicable(uid, saved);
       _errorMessage = null;
+      await _syncProfileIfApplicable(uid, {saved.metricType});
       return saved;
     } catch (e) {
       _errorMessage = e.toString();
@@ -306,8 +306,10 @@ class HealthMetricController extends ChangeNotifier {
 
     try {
       final saved = await _repository.updateMetric(updated);
-      await _syncProfileIfApplicable(saved.userId, saved);
       _errorMessage = null;
+      await _syncProfileIfApplicable(
+        saved.userId, {existing.metricType, saved.metricType},
+      );
       return saved;
     } catch (e) {
       _errorMessage = e.toString();
@@ -320,8 +322,12 @@ class HealthMetricController extends ChangeNotifier {
   Future<bool> deleteMetric(int id, {int? userId}) async {
     final uid = userId ?? currentUserId;
     try {
+      final before = await _repository.fetchAllByUser(uid);
+      final affectedTypes = before.where((m) => m.id == id)
+          .map((m) => m.metricType).toSet();
       final deleted = await _repository.deleteMetric(id, userId: uid);
       _errorMessage = null;
+      if (deleted) await _syncProfileIfApplicable(uid, affectedTypes);
       return deleted;
     } catch (e) {
       _errorMessage = e.toString();
@@ -330,41 +336,53 @@ class HealthMetricController extends ChangeNotifier {
     }
   }
 
-  /// Đồng bộ cân nặng / BMI mới nhất sang Hồ sơ sức khỏe (TV1) nếu người dùng đã có hồ sơ.
-  Future<void> _syncProfileIfApplicable(int userId, HealthMetric metric) async {
+  /// Rebuild from persisted history, never from the row just edited.
+  /// A newer manual BMI takes precedence over a calculated BMI.
+  Future<void> _syncProfileIfApplicable(
+    int userId, Set<String> affectedTypes,
+  ) async {
+    if (!affectedTypes.contains('weight') && !affectedTypes.contains('bmi')) {
+      return;
+    }
+    final auth = AuthService();
+    if (auth.currentUser?.id != userId) return;
     try {
-      if (AuthService().currentUser == null) return;
-      final profile = AuthService().getProfile(userId);
-      if (metric.metricType == 'weight' && profile.height > 0) {
-        final newBmi = AuthService.calculateBmi(profile.height, metric.value);
-        await AuthService().updateProfile(
-          HealthProfile(
-            id: profile.id,
-            userId: profile.userId,
-            fullName: profile.fullName,
-            age: profile.age,
-            gender: profile.gender,
-            height: profile.height,
-            weight: metric.value,
-            bmi: newBmi > 0 ? newBmi : profile.bmi,
-          ),
-        );
-      } else if (metric.metricType == 'bmi') {
-        await AuthService().updateProfile(
-          HealthProfile(
-            id: profile.id,
-            userId: profile.userId,
-            fullName: profile.fullName,
-            age: profile.age,
-            gender: profile.gender,
-            height: profile.height,
-            weight: profile.weight,
-            bmi: metric.value,
-          ),
-        );
+      final rows = await _repository.fetchAllByUser(userId);
+      final relevant = rows.where((m) =>
+          m.metricType == 'weight' || m.metricType == 'bmi').toList();
+      relevant.sort((a, b) {
+        final byTime = b.recordedAt.compareTo(a.recordedAt);
+        return byTime != 0 ? byTime : (b.id ?? 0).compareTo(a.id ?? 0);
+      });
+      HealthMetric? latestWeight;
+      HealthMetric? latestBmi;
+      for (final row in relevant) {
+        if (row.metricType == 'weight') latestWeight ??= row;
+        if (row.metricType == 'bmi') latestBmi ??= row;
       }
-    } catch (_) {
-      // Không làm gián đoạn luồng lưu chỉ số nếu hồ sơ chưa thiết lập.
+      final profile = auth.getProfile(userId);
+      final weight = latestWeight?.value ??
+          (affectedTypes.contains('weight') ? 0.0 : profile.weight);
+      final calculated = AuthService.calculateBmi(profile.height, weight);
+      // The first relevant row wins ties by SQLite ID.
+      final useManualBmi = latestBmi != null &&
+          (latestWeight == null || relevant.first.metricType == 'bmi');
+      final bmi = useManualBmi ? latestBmi!.value : calculated;
+      await auth.updateProfile(HealthProfile(
+        id: profile.id,
+        userId: userId,
+        fullName: profile.fullName,
+        age: profile.age,
+        gender: profile.gender,
+        height: profile.height,
+        weight: weight,
+        bmi: bmi,
+      ));
+    } catch (e) {
+      // The metric has already been saved. Do not tell the caller to insert it
+      // again: that would create a duplicate. Expose the partial failure.
+      _errorMessage = 'Chỉ số đã lưu, nhưng chưa đồng bộ được hồ sơ: $e';
+      notifyListeners();
     }
   }
 
@@ -372,12 +390,14 @@ class HealthMetricController extends ChangeNotifier {
   ({double? bmi, double? heightCm, double? weightKg}) suggestBmi({int? userId}) {
     final uid = userId ?? currentUserId;
     final profile = AuthService().getProfile(uid);
-    final heightCm = profile.height > 0 ? profile.height : 170.0;
+    final heightCm = profile.height > 0 && profile.height.isFinite
+        ? profile.height : null;
     final latestWeight =
         getLatest('weight', userId: uid)?.value ??
         (profile.weight > 0 ? profile.weight : null);
-    if (latestWeight == null || latestWeight <= 0) {
-      return (bmi: null, heightCm: heightCm, weightKg: null);
+    if (heightCm == null || latestWeight == null ||
+        !latestWeight.isFinite || latestWeight <= 0) {
+      return (bmi: null, heightCm: heightCm, weightKg: latestWeight);
     }
     final bmi = AuthService.calculateBmi(heightCm, latestWeight);
     return (
