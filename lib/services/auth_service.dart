@@ -5,6 +5,7 @@ import '../models/health_profile.dart';
 import '../models/health_goal.dart';
 import '../utils/hash_util.dart';
 import '../repositories/auth_repository.dart';
+import '../repositories/health_metric_repository.dart';
 import 'reminder_notifications.dart';
 
 class AuthService {
@@ -298,6 +299,20 @@ class AuthService {
       await _repository.updateProfile(updatedProfile);
     }
     _profiles[updatedProfile.userId] = updatedProfile;
+  }
+
+  /// Called only by the profile input form; metric-to-profile sync does not
+  /// create another history row.
+  Future<void> updateProfileFromForm(HealthProfile profile) async {
+    if (_isTestingMode) {
+      _profiles[profile.userId] = profile;
+      return;
+    }
+    final savedWeight = await _repository.updateProfileFromForm(profile);
+    _profiles[profile.userId] = profile;
+    if (savedWeight != null) {
+      HealthMetricRepository().cacheCommittedMetric(savedWeight);
+    }
   }
 
   // Lấy danh sách mục tiêu sức khỏe theo userId

@@ -86,6 +86,12 @@ class HealthMetricRepository extends ChangeNotifier {
     return saved;
   }
 
+  /// Publish a row only after its enclosing SQLite transaction committed.
+  void cacheCommittedMetric(HealthMetric metric) {
+    _upsertCache(metric);
+    notifyListeners();
+  }
+
   Future<HealthMetric> updateMetric(HealthMetric metric) async {
     if (metric.id == null) {
       throw ArgumentError('Không thể cập nhật bản ghi chưa có ID.');

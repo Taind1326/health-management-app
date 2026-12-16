@@ -1,6 +1,7 @@
 import 'package:sqflite/sqflite.dart';
 
 import '../models/health_goal.dart';
+import '../models/health_metric.dart';
 import '../models/health_profile.dart';
 import '../models/user.dart';
 import '../utils/database_helper.dart';
@@ -221,6 +222,41 @@ class AuthRepository {
       profile.toMap(),
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
+  }
+
+  /// Explicit profile edits create a weight observation in the same transaction.
+  /// Synchronization from metrics still uses updateProfile, avoiding a loop.
+  Future<HealthMetric?> updateProfileFromForm(HealthProfile profile) async {
+    if (!profile.weight.isFinite || profile.weight <= 0 ||
+        !profile.height.isFinite || profile.height <= 0) {
+      throw ArgumentError('Chiều cao và cân nặng phải hợp lệ.');
+    }
+    final db = await _db;
+    return db.transaction<HealthMetric?>((txn) async {
+      final previous = await txn.query('health_profiles',
+        where: 'user_id = ?', whereArgs: [profile.userId], limit: 1);
+      final latest = await txn.query('health_metrics',
+        where: 'user_id = ? AND metric_type = ?',
+        whereArgs: [profile.userId, 'weight'],
+        orderBy: 'recorded_at DESC, id DESC', limit: 1);
+      final oldWeight = previous.isEmpty ? null
+          : (previous.first['weight_kg'] as num?)?.toDouble();
+      final historyWeight = latest.isEmpty ? null
+          : (latest.first['value'] as num).toDouble();
+      await txn.insert('health_profiles', profile.toMap(),
+        conflictAlgorithm: ConflictAlgorithm.replace);
+      if (oldWeight == profile.weight && historyWeight == profile.weight) {
+        return null;
+      }
+      final now = DateTime.now();
+      final metric = HealthMetric(userId: profile.userId,
+        metricType: 'weight', value: profile.weight, unit: 'kg',
+        note: '[MANUAL] Cập nhật cân nặng từ hồ sơ',
+        recordedAt: now, createdAt: now, updatedAt: now);
+      final values = Map<String, Object?>.from(metric.toMap())..remove('id');
+      final id = await txn.insert('health_metrics', values);
+      return metric.copyWith(id: id);
+    });
   }
 
   /// Lấy danh sách mục tiêu

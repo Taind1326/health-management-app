@@ -134,7 +134,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     try {
       if (widget.isInitialSetup) {
         // Cập nhật profile vào AuthService & SQLite
-        await authService.updateProfile(updatedProfile);
+        await authService.updateProfileFromForm(updatedProfile);
 
         // Thêm mục tiêu sức khỏe thông minh khởi tạo cho người dùng
         final waterGoal = AuthService.calculateRecommendedWater(weight);
@@ -195,7 +195,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
         );
       } else {
         // Cập nhật profile vào AuthService & SQLite
-        await authService.updateProfile(updatedProfile);
+        await authService.updateProfileFromForm(updatedProfile);
         if (!mounted) return;
 
         // Trả dữ liệu đã cập nhật về cho ProfileScreen
