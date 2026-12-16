@@ -25,18 +25,11 @@ class _FoodImageAnalysisScreenState extends State<FoodImageAnalysisScreen> {
   // Android Emulator: 10.0.2.2.
   // Chrome: chạy với --dart-define=API_BASE_URL=http://127.0.0.1:3000.
   static const String _configuredApiBaseUrl = String.fromEnvironment(
-    'API_BASE_URL',
-  );
+  'API_BASE_URL',
+  defaultValue: 'https://health-food-api-vyyh.onrender.com',
+);
 
-  String get _apiBaseUrl {
-    if (_configuredApiBaseUrl.isNotEmpty) {
-      return _configuredApiBaseUrl;
-    }
-
-    // Chrome gọi Backend cùng máy qua loopback;
-    // Android Emulator dùng 10.0.2.2.
-    return kIsWeb ? 'http://127.0.0.1:3000' : 'http://10.0.2.2:3000';
-  }
+String get _apiBaseUrl => _configuredApiBaseUrl;
 
   final NutritionAiParser _aiParser = const NutritionAiParser();
 
