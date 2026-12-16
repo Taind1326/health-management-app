@@ -310,6 +310,10 @@ class _AddMetricScreenState extends State<AddMetricScreen> {
           value2: _selectedType == 'blood_pressure' ? secondaryValue : null,
           note: savedNote,
           recordedAt: _selectedDate,
+          measuredReplacement: measurement != null &&
+              _selectedType == 'heart_rate' &&
+              primaryValue == measurement.bpm &&
+              _selectedDate.isAtSameMomentAs(measurement.recordedAt),
         );
       } else {
         saved = await _controller.addMetric(
@@ -326,11 +330,12 @@ class _AddMetricScreenState extends State<AddMetricScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            widget.isEditing
+            _controller.errorMessage ?? (widget.isEditing
                 ? 'Đã cập nhật chỉ số thành công!'
-                : 'Đã lưu chỉ số thành công!',
+                : 'Đã lưu chỉ số thành công!'),
           ),
-          backgroundColor: const Color(0xFF059669),
+          backgroundColor: _controller.errorMessage != null
+              ? Colors.orange.shade800 : const Color(0xFF059669),
         ),
       );
 

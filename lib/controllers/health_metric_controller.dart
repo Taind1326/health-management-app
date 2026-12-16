@@ -276,6 +276,27 @@ class HealthMetricController extends ChangeNotifier {
     }
   }
 
+  /// Changing the measured value, time or type invalidates its source claim.
+  static String? noteAfterManualEdit({required HealthMetric existing,
+    required String metricType, required double value,
+    required DateTime recordedAt, String? requestedNote,
+    bool measuredReplacement = false}) {
+    final oldNote = existing.note ?? '';
+    final hasMeasuredSource = oldNote.startsWith('[CAMERA]') ||
+        oldNote.startsWith('[DEMO]');
+    final changed = metricType != existing.metricType || value != existing.value ||
+        !recordedAt.isAtSameMomentAs(existing.recordedAt);
+    if (measuredReplacement || !hasMeasuredSource || !changed) return requestedNote;
+    // Drop the former source line; preserve user text after the separator.
+    var userNote = requestedNote?.trim() ?? '';
+    if (userNote.startsWith('[CAMERA]') || userNote.startsWith('[DEMO]')) {
+      final separator = userNote.indexOf(' | ');
+      userNote = separator < 0 ? '' : userNote.substring(separator + 3);
+    }
+    const source = '[MANUAL] Đã chỉnh sửa bản ghi đo trước đó';
+    return userNote.isEmpty ? source : '$source | $userNote';
+  }
+
   /// Cập nhật một bản ghi chỉ số đã có trong SQLite.
   Future<HealthMetric> updateMetric({
     required HealthMetric existing,
@@ -284,11 +305,16 @@ class HealthMetricController extends ChangeNotifier {
     double? value2,
     String? note,
     required DateTime recordedAt,
+    bool measuredReplacement = false,
   }) async {
     final unit = HealthMetric.typeUnits[metricType] ?? existing.unit;
     final cleanNote = (note == null || note.trim().isEmpty)
         ? null
         : note.trim();
+
+    final sourceNote = noteAfterManualEdit(existing: existing,
+      metricType: metricType, value: value, recordedAt: recordedAt,
+      requestedNote: cleanNote, measuredReplacement: measuredReplacement);
 
     final updated = existing.copyWith(
       metricType: metricType,
@@ -296,8 +322,8 @@ class HealthMetricController extends ChangeNotifier {
       value2: metricType == 'blood_pressure' ? value2 : null,
       clearValue2: metricType != 'blood_pressure',
       unit: unit,
-      note: cleanNote,
-      clearNote: cleanNote == null,
+      note: sourceNote,
+      clearNote: sourceNote == null,
       recordedAt: recordedAt,
       updatedAt: DateTime.now(),
     );
@@ -381,7 +407,7 @@ class HealthMetricController extends ChangeNotifier {
     } catch (e) {
       // The metric has already been saved. Do not tell the caller to insert it
       // again: that would create a duplicate. Expose the partial failure.
-      _errorMessage = 'Chỉ số đã lưu, nhưng chưa đồng bộ được hồ sơ: $e';
+      _errorMessage = 'Đã lưu thay đổi chỉ số, nhưng chưa đồng bộ được hồ sơ: $e';
       notifyListeners();
     }
   }

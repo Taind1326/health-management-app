@@ -89,9 +89,10 @@ class _MetricDetailScreenState extends State<MetricDetailScreen> {
     Navigator.pop(context, true);
 
     messenger.showSnackBar(
-      const SnackBar(
-        content: Text('Đã xóa bản ghi chỉ số thành công!'),
-        backgroundColor: Colors.redAccent,
+      SnackBar(
+        content: Text(_controller.errorMessage ?? 'Đã xóa bản ghi chỉ số thành công!'),
+        backgroundColor: _controller.errorMessage != null
+            ? Colors.orange.shade800 : Colors.redAccent,
       ),
     );
   }
