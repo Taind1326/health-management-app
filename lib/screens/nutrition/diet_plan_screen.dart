@@ -32,11 +32,7 @@ class _DietPlanScreenState extends State<DietPlanScreen> {
     'Ăn chay',
   ];
 
-  final List<String> _periods = [
-    'Ngày',
-    'Tuần',
-    'Tháng',
-  ];
+  final List<String> _periods = ['Ngày', 'Tuần', 'Tháng'];
 
   @override
   void initState() {
@@ -61,15 +57,10 @@ class _DietPlanScreenState extends State<DietPlanScreen> {
       final userId = AuthService().currentUser?.id;
 
       if (userId == null) {
-        throw StateError(
-          'Không tìm thấy tài khoản đăng nhập.',
-        );
+        throw StateError('Không tìm thấy tài khoản đăng nhập.');
       }
 
-      await controller.ensureLoaded(
-        userId: userId,
-        force: true,
-      );
+      await controller.ensureLoaded(userId: userId, force: true);
 
       if (!mounted) return;
 
@@ -187,7 +178,14 @@ class _DietPlanScreenState extends State<DietPlanScreen> {
             _FoodOption('Cháo nấm và đậu phụ', 350, 320, 16, 50, 7),
             _FoodOption('Bánh cuốn nhân nấm chay', 300, 350, 12, 58, 8),
             _FoodOption('Miến nấm và rau củ', 350, 340, 14, 55, 8),
-            _FoodOption('Sinh tố chuối, đậu nành và yến mạch', 350, 380, 18, 58, 9),
+            _FoodOption(
+              'Sinh tố chuối, đậu nành và yến mạch',
+              350,
+              380,
+              18,
+              58,
+              9,
+            ),
           ],
           lunch: [
             _FoodOption('Cơm, đậu phụ và rau củ', 450, 550, 25, 75, 14),
@@ -266,7 +264,8 @@ class _DietPlanScreenState extends State<DietPlanScreen> {
         );
     }
   }
-    List<_MealSuggestion> _menuForDate(DateTime date) {
+
+  List<_MealSuggestion> _menuForDate(DateTime date) {
     final catalog = _catalog;
     final dayIndex = date.difference(DateTime(2024, 1, 1)).inDays;
 
@@ -300,29 +299,17 @@ class _DietPlanScreenState extends State<DietPlanScreen> {
   DateTime get _today => DateUtils.dateOnly(DateTime.now());
 
   List<DateTime> get _weekDates {
-    final monday = _today.subtract(
-      Duration(days: _today.weekday - 1),
-    );
+    final monday = _today.subtract(Duration(days: _today.weekday - 1));
 
-    return List.generate(
-      7,
-      (index) => monday.add(Duration(days: index)),
-    );
+    return List.generate(7, (index) => monday.add(Duration(days: index)));
   }
 
   List<DateTime> get _monthDates {
     final first = DateTime(_today.year, _today.month, 1);
 
-    final count = DateTime(
-      _today.year,
-      _today.month + 1,
-      0,
-    ).day;
+    final count = DateTime(_today.year, _today.month + 1, 0).day;
 
-    return List.generate(
-      count,
-      (index) => first.add(Duration(days: index)),
-    );
+    return List.generate(count, (index) => first.add(Duration(days: index)));
   }
 
   String _dateLabel(DateTime date) {
@@ -385,9 +372,7 @@ class _DietPlanScreenState extends State<DietPlanScreen> {
 
     if (_alreadyLoggedToday(suggestion)) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Món này đã được ghi nhận hôm nay.'),
-        ),
+        const SnackBar(content: Text('Món này đã được ghi nhận hôm nay.')),
       );
 
       return;
@@ -398,9 +383,7 @@ class _DietPlanScreenState extends State<DietPlanScreen> {
     if (userId == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text(
-            'Chưa xác định được tài khoản đăng nhập.',
-          ),
+          content: Text('Chưa xác định được tài khoản đăng nhập.'),
         ),
       );
 
@@ -434,7 +417,7 @@ class _DietPlanScreenState extends State<DietPlanScreen> {
         SnackBar(
           content: Text(
             controller.refreshWarning == null
-                ? 'Đã lưu món gợi ý vào nhật ký SQLite.'
+                ? 'Đã thêm món gợi ý vào nhật ký dinh dưỡng!'
                 : 'Đã lưu món ăn. ${controller.refreshWarning}',
           ),
         ),
@@ -442,10 +425,7 @@ class _DietPlanScreenState extends State<DietPlanScreen> {
     } catch (e) {
       if (!mounted) return;
 
-      showErrorSnack(
-        context,
-        'Không thể lưu món gợi ý: ${errorText(e)}',
-      );
+      showErrorSnack(context, 'Không thể lưu món gợi ý: ${errorText(e)}');
     } finally {
       if (mounted) {
         setState(() {
@@ -469,10 +449,7 @@ class _DietPlanScreenState extends State<DietPlanScreen> {
     } catch (e) {
       if (!mounted) return;
 
-      showErrorSnack(
-        context,
-        'Không thể cập nhật chế độ ăn: ${errorText(e)}',
-      );
+      showErrorSnack(context, 'Không thể cập nhật chế độ ăn: ${errorText(e)}');
     } finally {
       if (mounted) {
         setState(() {
@@ -504,10 +481,7 @@ class _DietPlanScreenState extends State<DietPlanScreen> {
         children: [
           Row(
             children: [
-              Icon(
-                Icons.warning_amber_rounded,
-                color: Colors.red.shade700,
-              ),
+              Icon(Icons.warning_amber_rounded, color: Colors.red.shade700),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
@@ -544,10 +518,7 @@ class _DietPlanScreenState extends State<DietPlanScreen> {
     );
   }
 
-  Widget _targetCard(
-    String label,
-    IconData icon,
-  ) {
+  Widget _targetCard(String label, IconData icon) {
     final target = controller.dailyNutritionTargets[label] ?? 0;
     final unit = label == 'Calo' ? 'kcal' : 'g';
 
@@ -565,9 +536,7 @@ class _DietPlanScreenState extends State<DietPlanScreen> {
               const SizedBox(height: 4),
               Text(
                 '${formatNutritionValue(target)} $unit/ngày',
-                style: const TextStyle(
-                  fontWeight: FontWeight.bold,
-                ),
+                style: const TextStyle(fontWeight: FontWeight.bold),
               ),
             ],
           ),
@@ -594,35 +563,26 @@ class _DietPlanScreenState extends State<DietPlanScreen> {
             const SizedBox(height: 5),
             Text(
               meal.name,
-              style: const TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w600,
-              ),
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
             ),
             const SizedBox(height: 6),
-            Text(
-              'Khẩu phần tham khảo: ${meal.portion} g',
-            ),
+            Text('Khẩu phần tham khảo: ${meal.portion} g'),
             const SizedBox(height: 5),
-            Text(
-              '${formatNutritionValue(meal.calories)} kcal',
-            ),
+            Text('${formatNutritionValue(meal.calories)} kcal'),
             const SizedBox(height: 4),
             Text(
               'Protein: ${formatNutritionValue(meal.protein)} g  •  '
               'Carb: ${formatNutritionValue(meal.carbs)} g  •  '
               'Fat: ${formatNutritionValue(meal.fat)} g',
-              style: TextStyle(
-                fontSize: 12,
-                color: Colors.grey.shade700,
-              ),
+              style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
             ),
           ],
         ),
       ),
     );
   }
-    Widget _buildDayExpansion(DateTime date) {
+
+  Widget _buildDayExpansion(DateTime date) {
     final menu = _menuForDate(date);
 
     final totalCalories = menu.fold<double>(
@@ -635,9 +595,7 @@ class _DietPlanScreenState extends State<DietPlanScreen> {
       child: ExpansionTile(
         title: Text(
           _dateLabel(date),
-          style: const TextStyle(
-            fontWeight: FontWeight.w600,
-          ),
+          style: const TextStyle(fontWeight: FontWeight.w600),
         ),
         subtitle: Text(
           'Thực đơn mẫu • '
@@ -645,12 +603,8 @@ class _DietPlanScreenState extends State<DietPlanScreen> {
         ),
         children: [
           Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: 8,
-            ),
-            child: Column(
-              children: menu.map(_mealCard).toList(),
-            ),
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Column(children: menu.map(_mealCard).toList()),
           ),
         ],
       ),
@@ -662,19 +616,14 @@ class _DietPlanScreenState extends State<DietPlanScreen> {
     if (_loading) {
       return const AuroraPage(
         title: 'Chế độ dinh dưỡng',
-        body: Center(
-          child: CircularProgressIndicator(color: Colors.white),
-        ),
+        body: Center(child: CircularProgressIndicator(color: Colors.white)),
       );
     }
 
     if (_loadError != null) {
       return AuroraPage(
         title: 'Chế độ dinh dưỡng',
-        body: AuroraErrorView(
-          message: _loadError!,
-          onRetry: _initialize,
-        ),
+        body: AuroraErrorView(message: _loadError!, onRetry: _initialize),
       );
     }
 
@@ -688,10 +637,7 @@ class _DietPlanScreenState extends State<DietPlanScreen> {
         children: [
           const Text(
             'Chọn chế độ ăn',
-            style: TextStyle(
-              fontSize: 22,
-              fontWeight: FontWeight.bold,
-            ),
+            style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 10),
           Wrap(
@@ -701,51 +647,31 @@ class _DietPlanScreenState extends State<DietPlanScreen> {
               return ChoiceChip(
                 label: Text(mode),
                 selected: controller.selectedDietMode == mode,
-                onSelected: _updatingMode
-                    ? null
-                    : (_) => _selectDietMode(mode),
+                onSelected: _updatingMode ? null : (_) => _selectDietMode(mode),
               );
             }).toList(),
           ),
           const SizedBox(height: 20),
           Text(
             'Mục tiêu tham khảo • ${controller.selectedDietMode}',
-            style: const TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.bold,
-            ),
+            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 8),
           Wrap(
             spacing: 8,
             runSpacing: 8,
             children: [
-              _targetCard(
-                'Calo',
-                Icons.local_fire_department,
-              ),
-              _targetCard(
-                'Protein',
-                Icons.fitness_center,
-              ),
-              _targetCard(
-                'Carb',
-                Icons.grain,
-              ),
-              _targetCard(
-                'Chất béo',
-                Icons.opacity,
-              ),
+              _targetCard('Calo', Icons.local_fire_department),
+              _targetCard('Protein', Icons.fitness_center),
+              _targetCard('Carb', Icons.grain),
+              _targetCard('Chất béo', Icons.opacity),
             ],
           ),
           const SizedBox(height: 16),
           _overLimitWarning(),
           const Text(
             'Dinh dưỡng đã ghi nhận hôm nay',
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.bold,
-            ),
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 8),
           Tv1GlassCard(
@@ -777,10 +703,7 @@ class _DietPlanScreenState extends State<DietPlanScreen> {
           const SizedBox(height: 20),
           const Text(
             'Gợi ý món tiếp theo',
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.bold,
-            ),
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 8),
           _mealCard(next),
@@ -792,15 +715,13 @@ class _DietPlanScreenState extends State<DietPlanScreen> {
                   : _saveNextSuggestion,
               icon: const Icon(Icons.add_task),
               label: Padding(
-                padding: const EdgeInsets.symmetric(
-                  vertical: 12,
-                ),
+                padding: const EdgeInsets.symmetric(vertical: 12),
                 child: Text(
                   _saving
                       ? 'Đang lưu...'
                       : _alreadyLoggedToday(next)
-                          ? 'Đã ghi nhận hôm nay'
-                          : 'Tôi đã ăn món này hôm nay',
+                      ? 'Đã ghi nhận hôm nay'
+                      : 'Tôi đã ăn món này hôm nay',
                 ),
               ),
             ),
@@ -808,10 +729,7 @@ class _DietPlanScreenState extends State<DietPlanScreen> {
           const SizedBox(height: 24),
           const Text(
             'Xem thực đơn theo',
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.bold,
-            ),
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 10),
           Wrap(
@@ -832,30 +750,21 @@ class _DietPlanScreenState extends State<DietPlanScreen> {
           if (_period == 'Ngày') ...[
             Text(
               'Thực đơn hôm nay • ${_dateLabel(_today)}',
-              style: const TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
-              ),
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 8),
             ...todayMenu.map(_mealCard),
           ] else if (_period == 'Tuần') ...[
             const Text(
               'Thực đơn trong tuần',
-              style: TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
-              ),
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 8),
             ..._weekDates.map(_buildDayExpansion),
           ] else ...[
             Text(
               'Thực đơn tháng ${_today.month}/${_today.year}',
-              style: const TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
-              ),
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 8),
             ..._monthDates.map(_buildDayExpansion),
@@ -868,10 +777,7 @@ class _DietPlanScreenState extends State<DietPlanScreen> {
             'làm thay đổi đáng kể lượng dinh dưỡng. '
             'Các ngưỡng hiện tại chưa được cá nhân hóa '
             'theo hồ sơ sức khỏe.',
-            style: TextStyle(
-              fontSize: 12,
-              color: Colors.grey.shade700,
-            ),
+            style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
           ),
         ],
       ),
