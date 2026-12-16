@@ -11,55 +11,66 @@ class AuthRepository {
   final DatabaseHelper _dbHelper;
 
   AuthRepository({DatabaseHelper? dbHelper})
-      : _dbHelper = dbHelper ?? DatabaseHelper.instance;
+    : _dbHelper = dbHelper ?? DatabaseHelper.instance;
 
   Future<Database> get _db => _dbHelper.database;
 
   /// Tự động khởi tạo tài khoản mẫu user01 / 123456 nếu chưa có trong DB
   Future<void> seedSampleUserIfNeeded() async {
     final db = await _db;
-    final existing = await db.query(
+    await db.transaction((txn) async {
+      // Không tạo mẫu nếu thông tin mẫu đã được tài khoản khác sử dụng.
+      for (final identifier in ['user01', '0901234567', 'user01@example.com']) {
+        if (await _identifierTaken(txn, identifier)) {
+          return;
+        }
+      }
+
+      final salt = HashUtil.generateSalt();
+      final hash = HashUtil.hashPassword('123456', salt);
+
+      final userId = await txn.insert('users', {
+        'username': 'user01',
+        'phone': '0901234567',
+        'email': 'user01@example.com',
+        'password_hash': hash,
+        'password_salt': salt,
+      });
+
+      await txn.insert('health_profiles', {
+        'user_id': userId,
+        'full_name': 'Nguyễn Văn A',
+        'age': 20,
+        'gender': 'male',
+        'height_cm': 170.0,
+        'weight_kg': 65.0,
+        'bmi': 22.49,
+      });
+
+      await DatabaseHelper.ensureUserSettings(txn, userId);
+
+      await txn.insert('health_goals', {
+        'user_id': userId,
+        'goal': 'Tập thể dục 30 phút mỗi ngày',
+      });
+      await txn.insert('health_goals', {
+        'user_id': userId,
+        'goal': 'Uống đủ 2 lít nước mỗi ngày',
+      });
+    });
+  }
+
+  Future<bool> _identifierTaken(DatabaseExecutor db, String identifier) async {
+    final clean = identifier.trim();
+    if (clean.isEmpty) return false;
+    final rows = await db.query(
       'users',
-      where: 'username = ? COLLATE NOCASE',
-      whereArgs: ['user01'],
+      columns: ['id'],
+      where: 'username = ? COLLATE NOCASE OR phone = ? OR email = ? COLLATE NOCASE',
+      whereArgs: [clean, clean, clean],
       limit: 1,
     );
-
-    if (existing.isEmpty) {
-      await db.transaction((txn) async {
-        final salt = HashUtil.generateSalt();
-        final hash = HashUtil.hashPassword('123456', salt);
-
-        final userId = await txn.insert('users', {
-          'username': 'user01',
-          'phone': '0901234567',
-          'email': 'user01@example.com',
-          'password_hash': hash,
-          'password_salt': salt,
-        });
-
-        await txn.insert('health_profiles', {
-          'user_id': userId,
-          'full_name': 'Nguyễn Văn A',
-          'age': 20,
-          'gender': 'male',
-          'height_cm': 170.0,
-          'weight_kg': 65.0,
-          'bmi': 22.49,
-        });
-
-        await DatabaseHelper.ensureUserSettings(txn, userId);
-
-        await txn.insert('health_goals', {
-          'user_id': userId,
-          'goal': 'Tập thể dục 30 phút mỗi ngày',
-        });
-        await txn.insert('health_goals', {
-          'user_id': userId,
-          'goal': 'Uống đủ 2 lít nước mỗi ngày',
-        });
-      });
-    }
+    return rows.isNotEmpty;
   }
 
   /// Tìm người dùng theo Username, Email hoặc Số điện thoại
@@ -68,22 +79,33 @@ class AuthRepository {
     if (clean.isEmpty) return null;
 
     final db = await _db;
-    final results = await db.query(
+    // Với dữ liệu cũ có định danh trùng nhau giữa các cột,
+    // ưu tiên username chính xác, không chọn tùy ý bằng OR ... LIMIT 1.
+    final usernames = await db.query(
       'users',
-      where: 'username = ? COLLATE NOCASE OR phone = ? OR email = ? COLLATE NOCASE',
-      whereArgs: [clean, clean, clean],
+      where: 'username = ? COLLATE NOCASE',
+      whereArgs: [clean],
       limit: 1,
     );
+    if (usernames.isNotEmpty) return User.fromMap(usernames.first);
 
-    if (results.isEmpty) return null;
-    return User.fromMap(results.first);
+    final contacts = await db.query(
+      'users',
+      where: 'phone = ? OR email = ? COLLATE NOCASE',
+      whereArgs: [clean, clean],
+    );
+    // Không xác thực nhầm nếu dữ liệu cũ khớp nhiều tài khoản.
+    if (contacts.length != 1) return null;
+    return User.fromMap(contacts.single);
   }
 
   /// Xác thực mật khẩu người dùng
   Future<User?> authenticate(String identifier, String password) async {
     await seedSampleUserIfNeeded();
     final user = await findUserByIdentifier(identifier);
-    if (user == null || user.passwordSalt == null || user.passwordHash == null) {
+    if (user == null ||
+        user.passwordSalt == null ||
+        user.passwordHash == null) {
       return null;
     }
 
@@ -94,45 +116,15 @@ class AuthRepository {
     return null;
   }
 
-  /// Kiểm tra username đã tồn tại chưa
-  Future<bool> isUsernameTaken(String username) async {
-    final db = await _db;
-    final results = await db.query(
-      'users',
-      where: 'username = ? COLLATE NOCASE',
-      whereArgs: [username.trim()],
-      limit: 1,
-    );
-    return results.isNotEmpty;
-  }
+  /// Định danh đăng nhập mới không được trùng bất kỳ cột đăng nhập nào.
+  Future<bool> isUsernameTaken(String username) async =>
+      _identifierTaken(await _db, username);
 
-  /// Kiểm tra số điện thoại đã tồn tại chưa
-  Future<bool> isPhoneTaken(String phone) async {
-    final clean = phone.trim();
-    if (clean.isEmpty) return false;
-    final db = await _db;
-    final results = await db.query(
-      'users',
-      where: 'phone = ?',
-      whereArgs: [clean],
-      limit: 1,
-    );
-    return results.isNotEmpty;
-  }
+  Future<bool> isPhoneTaken(String phone) async =>
+      _identifierTaken(await _db, phone);
 
-  /// Kiểm tra email đã tồn tại chưa
-  Future<bool> isEmailTaken(String email) async {
-    final clean = email.trim();
-    if (clean.isEmpty) return false;
-    final db = await _db;
-    final results = await db.query(
-      'users',
-      where: 'email = ? COLLATE NOCASE',
-      whereArgs: [clean],
-      limit: 1,
-    );
-    return results.isNotEmpty;
-  }
+  Future<bool> isEmailTaken(String email) async =>
+      _identifierTaken(await _db, email);
 
   /// Đăng ký tài khoản mới và khởi tạo hồ sơ sức khỏe
   Future<User> registerUser({
@@ -148,10 +140,22 @@ class AuthRepository {
 
     int newUserId = 0;
     await db.transaction((txn) async {
+      // Kiểm tra lại trong cùng transaction để tránh hai lần đăng ký xen kẽ.
+      for (final identifier in [username, phone ?? '', email ?? '']) {
+        if (await _identifierTaken(txn, identifier)) {
+          throw ArgumentError(
+            'Tên đăng nhập, số điện thoại hoặc email đã được sử dụng.',
+          );
+        }
+      }
       newUserId = await txn.insert('users', {
         'username': username.trim(),
-        'phone': (phone != null && phone.trim().isNotEmpty) ? phone.trim() : null,
-        'email': (email != null && email.trim().isNotEmpty) ? email.trim() : null,
+        'phone': (phone != null && phone.trim().isNotEmpty)
+            ? phone.trim()
+            : null,
+        'email': (email != null && email.trim().isNotEmpty)
+            ? email.trim()
+            : null,
         'password_hash': hash,
         'password_salt': salt,
       });
