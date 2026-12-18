@@ -165,6 +165,18 @@ class _WaterScreenState extends State<WaterScreen>
     }
   }
 
+  Future<void> _addCustomWater() async {
+    if (_saving) return;
+
+    final amount = await showAuroraDialog<int>(
+      context: context,
+      builder: (_) => const _WaterAmountDialog(),
+    );
+
+    if (!mounted || amount == null) return;
+    await _addWater(amount);
+  }
+
   Future<void> _editGoal() async {
     final newGoal = await showAuroraDialog<int>(
       context: context,
@@ -337,6 +349,19 @@ class _WaterScreenState extends State<WaterScreen>
               ),
             ],
           ),
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            onPressed: _saving ? null : _addCustomWater,
+            icon: const Icon(Icons.edit_outlined),
+            label: const Padding(
+              padding: EdgeInsets.symmetric(vertical: 10),
+              child: Text('Nhập lượng nước tùy chọn'),
+            ),
+          ),
+          if (_saving) ...[
+            const SizedBox(height: 10),
+            const LinearProgressIndicator(),
+          ],
           const SizedBox(height: 14),
           OutlinedButton.icon(
             onPressed: _openHistory,
@@ -421,6 +446,97 @@ class _WaterGoalDialogState extends State<_WaterGoalDialog> {
             }
           },
           child: const Text('Lưu mục tiêu'),
+        ),
+      ],
+    );
+  }
+}
+
+class _WaterAmountDialog extends StatefulWidget {
+  const _WaterAmountDialog();
+
+  @override
+  State<_WaterAmountDialog> createState() => _WaterAmountDialogState();
+}
+
+class _WaterAmountDialogState extends State<_WaterAmountDialog> {
+  final TextEditingController _amountController = TextEditingController();
+  final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
+
+  void _submit() {
+    if (!(_formKey.currentState?.validate() ?? false)) return;
+
+    Navigator.of(context).pop<int>(
+      int.parse(_amountController.text.trim()),
+    );
+  }
+
+  @override
+  void dispose() {
+    _amountController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Thêm nước vừa uống'),
+      content: SingleChildScrollView(
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Nhập lượng nước của lần uống này. '
+                'Lượng nước sẽ được cộng vào tổng hôm nay.',
+              ),
+              const SizedBox(height: 16),
+              TextFormField(
+                controller: _amountController,
+                autofocus: true,
+                keyboardType: TextInputType.number,
+                textInputAction: TextInputAction.done,
+                autovalidateMode: AutovalidateMode.onUserInteraction,
+                decoration: const InputDecoration(
+                  labelText: 'Lượng nước vừa uống',
+                  hintText: 'Ví dụ: 350',
+                  suffixText: 'ml',
+                  prefixIcon: Icon(Icons.water_drop_outlined),
+                ),
+                validator: (value) {
+                  final text = (value ?? '').trim();
+                  if (text.isEmpty) {
+                    return 'Vui lòng nhập lượng nước.';
+                  }
+
+                  if (!RegExp(r'^[0-9]+$').hasMatch(text)) {
+                    return 'Nhập số nguyên dương theo ml.';
+                  }
+
+                  final amount = int.tryParse(text);
+                  // Giữ cùng giới hạn với WaterRepository hiện tại.
+                  if (amount == null || amount < 1 || amount > 100000) {
+                    return 'Nhập số từ 1 đến 100000 ml.';
+                  }
+                  return null;
+                },
+                onFieldSubmitted: (_) => _submit(),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Hủy'),
+        ),
+        FilledButton.icon(
+          onPressed: _submit,
+          icon: const Icon(Icons.add),
+          label: const Text('Thêm nước'),
         ),
       ],
     );
